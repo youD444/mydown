@@ -833,6 +833,7 @@
       const activeDlCount = state.downloads.filter(d => d.status === 'downloading').length;
       const published = getPublishedFilms();
       const years = ['Toutes', ...new Set(published.map(f => String(f.release_year)).filter(Boolean))];
+      const nickname = state.profile?.nom || state.session?.user?.user_metadata?.full_name || 'Membre';
 
       const navLink = (r, lbl, badge = 0) => `
         <button onclick="navigate('${r}')" class="px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 ${state.route === r ? 'bg-neutral-800 text-white font-semibold' : 'text-neutral-400 hover:text-white'}">
@@ -844,6 +845,14 @@
       if (state.route === 'home' || state.route === 'catalogue') {
         mainHtml = `
           <div class="space-y-6">
+            ${state.route === 'home' ? `
+              <div class="bg-gradient-to-r from-[#1A0505] via-[#141414] to-[#141414] border border-neutral-800 rounded-2xl p-4 sm:p-5">
+                <h1 class="text-lg sm:text-2xl font-extrabold text-white">
+                  Bonne arrivée <span class="text-[#E50914]">${escapeHtml(nickname)}</span>
+                </h1>
+                <p class="text-xs sm:text-sm text-neutral-400 mt-1">Découvrez et téléchargez vos films d’animation préférés.</p>
+              </div>
+            ` : ''}
             <div class="space-y-3">
               <input value="${escapeHtml(state.search)}" oninput="state.search=this.value; renderCatalogGridOnly()" placeholder="Rechercher un film sur MyDown..." class="w-full bg-[#141414] border border-neutral-800 focus:border-[#E50914] rounded-2xl px-4 py-3 text-sm focus:outline-none" />
               <div class="flex gap-2 overflow-x-auto pb-1">
@@ -1028,14 +1037,13 @@
             </div>
             <div class="flex items-center gap-3">
               <div class="hidden sm:block text-right">
-                <div class="text-xs font-semibold">${escapeHtml(state.profile?.nom)}</div>
+                <div class="text-xs font-semibold">${escapeHtml(nickname)}</div>
                 <div class="text-[11px] text-[#E50914]">${state.role === 'super_admin' ? 'Super Admin' : state.role === 'admin_content' ? 'Admin contenu' : 'Membre'}</div>
               </div>
               <button onclick="logout()" class="text-xs bg-[#181818] hover:bg-neutral-800 border border-neutral-700 px-3 py-1.5 rounded-lg">Déconnexion</button>
             </div>
           </div>
 
-          <!-- Navigation mobile EN HAUT (aucun chevauchement avec Netlify) -->
           <nav class="md:hidden border-t border-neutral-800/80 bg-[#111111] px-2 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar text-xs">
             ${[
               ['home', '🏠 Accueil', 0],
