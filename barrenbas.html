@@ -1,0 +1,1070 @@
+<!DOCTYPE html>
+<html lang="fr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyDown — Films d'animation à télécharger</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <style>
+    body {
+      background-color: #0A0A0A;
+      color: #FFFFFF;
+      font-family: 'Poppins', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-[#E50914] selection:text-white antialiased">
+
+  <div id="app" class="flex-1 flex flex-col"></div>
+  <div id="floating-dl"></div>
+  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+  <div id="modal-container"></div>
+
+  <script>
+    const SUPABASE_URL = "https://jvnnklgwncxtckjrdcgj.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_ThTUqQGMXnsIii6HFfvlDg_Hk9D8Q9h";
+
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const state = {
+      loadingAuth: true,
+      session: null,
+      profile: null,
+      role: 'user',
+
+      authMode: 'login',
+      authForm: { name: '', email: '', password: '', inviteCode: '' },
+      authError: '',
+      authInfo: '',
+      authSubmitting: false,
+
+      inviteError: '',
+      verifyingInvite: false,
+
+      route: 'home',
+      activeFilmId: null,
+      selectedFileId: null,
+
+      films: [],
+      genres: [],
+      favorites: [],
+      requests: [],
+      downloads: [],
+      adminUsers: [],
+      logs: [],
+
+      search: '',
+      filters: { genre: 'Tous', year: 'Toutes', quality: 'Toutes' },
+      reqTab: 'mine',
+    };
+
+    const abortControllers = {};
+
+    function formatSize(mb) {
+      if (!mb) return '0 Mo';
+      if (mb >= 1000) return (mb / 1000).toFixed(2).replace('.', ',') + ' Go';
+      return Math.round(mb) + ' Mo';
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, (m) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    function extractRole(userRolesRel) {
+      if (Array.isArray(userRolesRel)) return userRolesRel[0]?.role || 'user';
+      return userRolesRel?.role || 'user';
+    }
+
+    function translateAuthError(msg) {
+      const m = (msg || '').toLowerCase();
+      if (m.includes('invalid login credentials')) return 'Email ou mot de passe incorrect.';
+      if (m.includes('email not confirmed')) return 'Veuillez confirmer votre email (ou désactivez "Confirm email" dans Supabase).';
+      if (m.includes('already registered')) return 'Un compte existe déjà avec cet email.';
+      if (m.includes('at least 6 characters')) return 'Le mot de passe doit contenir au moins 6 caractères.';
+      if (m.includes('rate limit')) return 'Trop de tentatives. Réessayez dans un instant.';
+      return msg || 'Erreur de connexion.';
+    }
+
+    function showToast(msg, type = 'info') {
+      const c = document.getElementById('toast-container');
+      const cls = type === 'error'
+        ? 'bg-[#141414]/95 border-[#E50914] text-red-200'
+        : type === 'success'
+        ? 'bg-[#141414]/95 border-emerald-500/60 text-emerald-200'
+        : 'bg-[#141414]/95 border-neutral-600 text-white';
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto border px-4 py-3 rounded-xl shadow-2xl text-sm font-medium backdrop-blur-md transition-all ${cls}`;
+      el.textContent = msg;
+      c.appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 3400);
+    }
+
+    function renderLogo(large = false) {
+      const box = large ? 'w-14 h-14 rounded-2xl text-3xl' : 'w-9 h-9 rounded-xl text-xl';
+      const txt = large ? 'text-2xl' : 'text-lg';
+      return `
+        <div class="inline-flex items-center gap-2.5 select-none">
+          <div class="${box} bg-black border border-neutral-700 flex items-center justify-center relative shadow-lg">
+            <span class="font-black text-white leading-none tracking-tighter">D</span>
+            <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#E50914] border-2 border-black"></span>
+          </div>
+          <span class="${txt} font-extrabold tracking-tight text-white">My<span class="text-[#E50914]">Down</span></span>
+        </div>
+      `;
+    }
+
+    // ==========================================
+    // INITIALISATION AUTH SUPABASE
+    // ==========================================
+    async function initAuth() {
+      const { data: { session } } = await sb.auth.getSession();
+      state.session = session;
+      if (session) await loadUserContext(session.user.id);
+      else { state.loadingAuth = false; render(); }
+
+      sb.auth.onAuthStateChange(async (_event, newSession) => {
+        state.session = newSession;
+        if (newSession) await loadUserContext(newSession.user.id);
+        else {
+          state.profile = null;
+          state.role = 'user';
+          state.loadingAuth = false;
+          render();
+        }
+      });
+    }
+
+    async function loadUserContext(uid) {
+      state.loadingAuth = true;
+      render();
+      const [{ data: prof }, { data: rData }] = await Promise.all([
+        sb.from('profiles').select('*').eq('id', uid).single(),
+        sb.from('user_roles').select('role').eq('user_id', uid).single()
+      ]);
+      state.profile = prof;
+      state.role = rData?.role || 'user';
+      state.loadingAuth = false;
+      if (prof?.is_invited || state.role !== 'user') {
+        await loadAppData();
+      } else {
+        render();
+      }
+    }
+
+    async function loadAppData() {
+      const uid = state.session.user.id;
+      const [{ data: fData }, { data: gData }, { data: favData }, { data: reqData }] = await Promise.all([
+        sb.from('films').select('*, film_files(*), film_genres(genre_id, genres(id, name))').order('created_at', { ascending: false }),
+        sb.from('genres').select('*').order('name'),
+        sb.from('favorites').select('film_id').eq('user_id', uid),
+        sb.from('film_requests').select('*, profiles(nom)').order('created_at', { ascending: false })
+      ]);
+
+      state.films = fData || [];
+      state.genres = gData || [];
+      state.favorites = (favData || []).map(x => x.film_id);
+      state.requests = reqData || [];
+
+      if (state.role === 'super_admin') {
+        const [{ data: uList }, { data: lList }] = await Promise.all([
+          sb.from('profiles').select('id, nom, email, user_roles(role)').order('created_at', { ascending: false }),
+          sb.from('admin_activity_logs').select('*, profiles(nom)').order('created_at', { ascending: false }).limit(30)
+        ]);
+        state.adminUsers = uList || [];
+        state.logs = lList || [];
+      }
+      render();
+    }
+
+    async function handleAuthSubmit(e) {
+      e.preventDefault();
+      state.authError = '';
+      state.authInfo = '';
+      state.authSubmitting = true;
+      render();
+
+      const { name, email, password, inviteCode } = state.authForm;
+
+      if (state.authMode === 'login') {
+        const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
+        state.authSubmitting = false;
+        if (error) {
+          state.authError = translateAuthError(error.message);
+          render();
+          return;
+        }
+        showToast('Connexion réussie !', 'success');
+      } else {
+        if (!inviteCode.trim()) {
+          state.authSubmitting = false;
+          state.authError = "Veuillez saisir un code d'invitation.";
+          render();
+          return;
+        }
+        const { data, error } = await sb.auth.signUp({
+          email: email.trim(),
+          password,
+          options: { data: { full_name: name.trim() || email.split('@')[0] } }
+        });
+        if (error) {
+          state.authSubmitting = false;
+          state.authError = translateAuthError(error.message);
+          render();
+          return;
+        }
+        if (data?.session) {
+          const { data: ok } = await sb.rpc('verify_invite_code', { p_code: inviteCode.trim() });
+          state.authSubmitting = false;
+          if (!ok) {
+            state.inviteError = "Compte créé, mais le code d'invitation est invalide.";
+          } else {
+            showToast('Compte créé ! Bienvenue sur MyDown.', 'success');
+          }
+          await loadUserContext(data.session.user.id);
+        } else {
+          state.authSubmitting = false;
+          state.authInfo = "Compte créé ! Vérifiez votre boîte mail pour confirmer votre adresse, puis connectez-vous.";
+          state.authMode = 'login';
+          render();
+        }
+      }
+    }
+
+    async function verifyInvite(e) {
+      e.preventDefault();
+      const code = document.getElementById('invite-input').value.trim();
+      state.verifyingInvite = true;
+      state.inviteError = '';
+      render();
+
+      const { data: ok, error } = await sb.rpc('verify_invite_code', { p_code: code });
+      state.verifyingInvite = false;
+      if (error || !ok) {
+        state.inviteError = "Code d'invitation invalide ou expiré.";
+        render();
+        return;
+      }
+      showToast('Accès débloqué ! Bienvenue sur MyDown.', 'success');
+      await loadUserContext(state.session.user.id);
+    }
+
+    async function logout() {
+      await sb.auth.signOut();
+      state.route = 'home';
+      state.authError = '';
+      state.authInfo = '';
+    }
+
+    // ==========================================
+    // ACTIONS UTILISATEUR
+    // ==========================================
+    function navigate(route, filmId = null) {
+      state.route = route;
+      if (filmId !== null) {
+        state.activeFilmId = filmId;
+        const film = state.films.find(f => f.id === filmId);
+        state.selectedFileId = film?.film_files?.[0]?.id || null;
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      render();
+    }
+
+    async function toggleFavorite(filmId, e) {
+      if (e) e.stopPropagation();
+      const uid = state.session.user.id;
+      const exists = state.favorites.includes(filmId);
+      if (exists) {
+        await sb.from('favorites').delete().eq('user_id', uid).eq('film_id', filmId);
+        state.favorites = state.favorites.filter(id => id !== filmId);
+        showToast('Retiré des favoris');
+      } else {
+        await sb.from('favorites').insert({ user_id: uid, film_id: filmId });
+        state.favorites.push(filmId);
+        showToast('Ajouté aux favoris', 'success');
+      }
+      render();
+    }
+
+    async function startDownload(filmId, fileId) {
+      const film = state.films.find(f => f.id === filmId);
+      const file = film?.film_files?.find(fl => fl.id === fileId);
+      if (!film || !file) return;
+
+      let signedUrl = file.storage_path;
+      if (!file.storage_path.startsWith('http')) {
+        const { data, error } = await sb.storage.from('videos').createSignedUrl(file.storage_path, 300);
+        if (error || !data?.signedUrl) {
+          showToast("Impossible de générer le lien sécurisé.", 'error');
+          return;
+        }
+        signedUrl = data.signedUrl;
+      }
+
+      await sb.from('downloads').insert({
+        user_id: state.session.user.id,
+        film_file_id: file.id,
+        status: 'started'
+      });
+
+      const dlId = `dl-${file.id}-${Date.now()}`;
+      const controller = new AbortController();
+      abortControllers[dlId] = controller;
+
+      state.downloads.unshift({
+        id: dlId,
+        filmId: film.id,
+        fileId: file.id,
+        filmTitle: film.title,
+        quality: file.quality,
+        language: file.language,
+        signedUrl,
+        downloadedMb: 0,
+        totalMb: file.file_size_mb || 100,
+        speedMbps: 0,
+        status: 'downloading'
+      });
+
+      showToast(`Téléchargement lancé : ${film.title}`, 'success');
+      render();
+
+      try {
+        const res = await fetch(signedUrl, { signal: controller.signal });
+        if (!res.ok || !res.body) throw new Error('Erreur réseau');
+
+        const contentLength = Number(res.headers.get('content-length'));
+        const totalMb = contentLength ? contentLength / (1024 * 1024) : (file.file_size_mb || 100);
+        const reader = res.body.getReader();
+        const chunks = [];
+        let receivedBytes = 0;
+        let lastTime = performance.now();
+        let lastBytes = 0;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          receivedBytes += value.length;
+
+          const now = performance.now();
+          if (now - lastTime >= 350) {
+            const speed = ((receivedBytes - lastBytes) / (1024 * 1024)) / ((now - lastTime) / 1000);
+            lastTime = now;
+            lastBytes = receivedBytes;
+            const dl = state.downloads.find(d => d.id === dlId);
+            if (dl) {
+              dl.downloadedMb = receivedBytes / (1024 * 1024);
+              dl.totalMb = totalMb;
+              dl.speedMbps = +speed.toFixed(1);
+              updateDownloadsLiveUI();
+            }
+          }
+        }
+
+        const blob = new Blob(chunks, { type: 'video/mp4' });
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `${film.title.replace(/[^a-z0-9]/gi, '_')}_${file.quality}.mp4`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+
+        const dl = state.downloads.find(d => d.id === dlId);
+        if (dl) {
+          dl.downloadedMb = totalMb;
+          dl.totalMb = totalMb;
+          dl.speedMbps = 0;
+          dl.status = 'completed';
+        }
+        showToast(`Téléchargement terminé : ${film.title}`, 'success');
+        render();
+      } catch (err) {
+        const dl = state.downloads.find(d => d.id === dlId);
+        if (dl) {
+          dl.speedMbps = 0;
+          dl.status = err.name === 'AbortError' ? 'cancelled' : 'error';
+        }
+        if (err.name !== 'AbortError') {
+          showToast('Transfert interrompu. Essayez "Relancer" ou "Via navigateur".', 'error');
+        }
+        render();
+      }
+    }
+
+    function cancelDownload(dlId) {
+      abortControllers[dlId]?.abort();
+    }
+
+    function updateDownloadsLiveUI() {
+      renderFloatingBar();
+      if (state.route === 'downloads') {
+        const activeContainer = document.getElementById('downloads-list');
+        if (activeContainer) activeContainer.innerHTML = renderDownloadsListHtml();
+      }
+    }
+
+    // ==========================================
+    // MODALES & ADMIN
+    // ==========================================
+    function closeModal() {
+      document.getElementById('modal-container').innerHTML = '';
+    }
+
+    function openRequestModal(prefill = '') {
+      document.getElementById('modal-container').innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target===this) closeModal()">
+          <form onsubmit="submitRequest(event)" class="bg-[#181818] border border-neutral-800 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 space-y-4">
+            <div class="flex justify-between items-center"><h3 class="font-bold text-lg">Demander un film</h3><button type="button" onclick="closeModal()" class="text-neutral-400">✕</button></div>
+            <input id="req-title" required value="${escapeHtml(prefill)}" placeholder="Titre du film *" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#E50914]" />
+            <textarea id="req-note" rows="2" placeholder="Précisions (année, VF/VOSTFR...)" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#E50914]"></textarea>
+            <div class="flex gap-2">
+              <button type="button" onclick="closeModal()" class="flex-1 bg-neutral-800 py-2.5 rounded-xl text-sm">Annuler</button>
+              <button type="submit" class="flex-1 bg-[#E50914] hover:bg-red-600 py-2.5 rounded-xl text-sm font-semibold">Envoyer</button>
+            </div>
+          </form>
+        </div>
+      `;
+    }
+
+    async function submitRequest(e) {
+      e.preventDefault();
+      const title = document.getElementById('req-title').value.trim();
+      const note = document.getElementById('req-note').value.trim();
+      if (!title) return;
+      const { error } = await sb.from('film_requests').insert({
+        user_id: state.session.user.id,
+        requested_title: title,
+        user_note: note
+      });
+      if (error) return showToast(error.message, 'error');
+      closeModal();
+      showToast('Demande envoyée !', 'success');
+      await loadAppData();
+    }
+
+    function openReportModal(filmId) {
+      document.getElementById('modal-container').innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target===this) closeModal()">
+          <form onsubmit="submitReport(event, ${filmId})" class="bg-[#181818] border border-neutral-800 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 space-y-4">
+            <div class="flex justify-between items-center"><h3 class="font-bold text-lg">Signaler un problème</h3><button type="button" onclick="closeModal()" class="text-neutral-400">✕</button></div>
+            <select id="rep-type" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2.5 text-sm">
+              <option>Téléchargement bloqué ou cassé</option>
+              <option>Fichier corrompu ou illisible</option>
+              <option>Mauvaise langue / sous-titres</option>
+            </select>
+            <textarea id="rep-desc" rows="2" placeholder="Détails..." class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm"></textarea>
+            <div class="flex gap-2">
+              <button type="button" onclick="closeModal()" class="flex-1 bg-neutral-800 py-2.5 rounded-xl text-sm">Annuler</button>
+              <button type="submit" class="flex-1 bg-[#E50914] py-2.5 rounded-xl text-sm font-semibold">Signaler</button>
+            </div>
+          </form>
+        </div>
+      `;
+    }
+
+    async function submitReport(e, filmId) {
+      e.preventDefault();
+      await sb.from('reports').insert({
+        user_id: state.session.user.id,
+        film_id: filmId,
+        type: document.getElementById('rep-type').value,
+        description: document.getElementById('rep-desc').value.trim()
+      });
+      closeModal();
+      showToast('Signalement transmis.', 'success');
+    }
+
+    function openAdminFilmModal(filmId = null) {
+      const film = filmId ? state.films.find(f => f.id === filmId) : null;
+      document.getElementById('modal-container').innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target===this) closeModal()">
+          <form onsubmit="saveAdminFilm(event, ${filmId})" class="bg-[#181818] border border-neutral-800 w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl p-5 space-y-3 max-h-[92vh] overflow-y-auto">
+            <div class="flex justify-between items-center"><h3 class="font-bold text-lg">${film ? 'Modifier / Ajouter un fichier' : 'Nouveau film (Brouillon)'}</h3><button type="button" onclick="closeModal()" class="text-neutral-400">✕</button></div>
+            <input id="af-title" required value="${escapeHtml(film?.title || '')}" placeholder="Titre *" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm" />
+            <div class="grid grid-cols-2 gap-2">
+              <input id="af-year" type="number" value="${film?.release_year || 2025}" placeholder="Année" class="bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm" />
+              <select id="af-genre" class="bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm">
+                ${state.genres.map(g => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join('')}
+              </select>
+            </div>
+            <textarea id="af-desc" rows="2" placeholder="Résumé" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm">${escapeHtml(film?.description || '')}</textarea>
+            <div class="text-xs text-neutral-400">Affiche (image) : <input id="af-poster" type="file" accept="image/*" class="mt-1 block" /></div>
+            <div class="border-t border-neutral-800 pt-3 space-y-2">
+              <p class="text-xs font-bold text-[#E50914]">Fichier vidéo (Upload Supabase OU URL directe)</p>
+              <input id="af-video" type="file" accept="video/mp4,video/*" class="text-xs block" />
+              <input id="af-path" placeholder="OU lien direct https://... / storage_path" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-xs" />
+              <div class="grid grid-cols-3 gap-2">
+                <select id="af-quality" class="bg-[#0A0A0A] border border-neutral-700 rounded-xl px-2 py-2 text-xs"><option>720p</option><option>1080p</option></select>
+                <input id="af-size" type="number" placeholder="Mo (si URL)" class="bg-[#0A0A0A] border border-neutral-700 rounded-xl px-2 py-2 text-xs" />
+                <input id="af-lang" value="VF" placeholder="Langue" class="bg-[#0A0A0A] border border-neutral-700 rounded-xl px-2 py-2 text-xs" />
+              </div>
+            </div>
+            <div class="flex gap-2 pt-2">
+              <button type="button" onclick="closeModal()" class="flex-1 bg-neutral-800 py-2.5 rounded-xl text-sm">Annuler</button>
+              <button id="af-submit" type="submit" class="flex-1 bg-[#E50914] py-2.5 rounded-xl text-sm font-semibold">Enregistrer</button>
+            </div>
+          </form>
+        </div>
+      `;
+    }
+
+    async function saveAdminFilm(e, filmId = null) {
+      e.preventDefault();
+      const btn = document.getElementById('af-submit');
+      btn.disabled = true;
+      btn.textContent = 'Enregistrement...';
+
+      try {
+        const title = document.getElementById('af-title').value.trim();
+        const year = Number(document.getElementById('af-year').value) || 2025;
+        const genreId = document.getElementById('af-genre').value;
+        const desc = document.getElementById('af-desc').value.trim();
+        const posterFile = document.getElementById('af-poster').files[0];
+        const videoFile = document.getElementById('af-video').files[0];
+        let storagePath = document.getElementById('af-path').value.trim();
+        const quality = document.getElementById('af-quality').value;
+        let sizeMb = Number(document.getElementById('af-size').value) || 0;
+        const lang = document.getElementById('af-lang').value.trim() || 'VF';
+
+        const existing = filmId ? state.films.find(f => f.id === filmId) : null;
+        let posterUrl = existing?.poster_url || null;
+
+        if (posterFile) {
+          const ext = posterFile.name.split('.').pop();
+          const pPath = `poster-${Date.now()}.${ext}`;
+          const { error: pErr } = await sb.storage.from('posters').upload(pPath, posterFile);
+          if (pErr) throw pErr;
+          posterUrl = sb.storage.from('posters').getPublicUrl(pPath).data.publicUrl;
+        }
+
+        let targetId = filmId;
+        if (existing) {
+          const { error } = await sb.from('films').update({ title, release_year: year, description: desc, poster_url: posterUrl }).eq('id', filmId);
+          if (error) throw error;
+        } else {
+          const { data: ins, error } = await sb.from('films').insert({
+            title, release_year: year, description: desc, poster_url: posterUrl, status: 'Brouillon', created_by: state.session.user.id
+          }).select().single();
+          if (error) throw error;
+          targetId = ins.id;
+          if (genreId) await sb.from('film_genres').insert({ film_id: targetId, genre_id: Number(genreId) });
+        }
+
+        if (videoFile) {
+          const vPath = `${targetId}/${Date.now()}_${videoFile.name.replace(/\s+/g, '_')}`;
+          const { error: vErr } = await sb.storage.from('videos').upload(vPath, videoFile);
+          if (vErr) throw vErr;
+          storagePath = vPath;
+          sizeMb = Math.max(1, Math.round(videoFile.size / (1024 * 1024)));
+        }
+
+        if (storagePath) {
+          await sb.from('film_files').insert({
+            film_id: targetId,
+            storage_path: storagePath,
+            file_size_mb: sizeMb,
+            size_label: formatSize(sizeMb),
+            quality,
+            language: lang
+          });
+        }
+
+        await sb.from('admin_activity_logs').insert({
+          admin_id: state.session.user.id,
+          action: `${existing ? 'Modification' : 'Création'} de « ${title} »`,
+          entity_type: 'film',
+          entity_id: String(targetId)
+        });
+
+        closeModal();
+        showToast('Film enregistré !', 'success');
+        await loadAppData();
+      } catch (err) {
+        showToast(err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Enregistrer';
+      }
+    }
+
+    async function setFilmStatus(filmId, newStatus) {
+      const film = state.films.find(f => f.id === filmId);
+      if (!film) return;
+      if (newStatus === 'Publié' && (!film.film_files || film.film_files.length === 0)) {
+        return showToast('Ajoutez au moins 1 fichier vidéo avant de publier.', 'error');
+      }
+      const { error } = await sb.from('films').update({ status: newStatus }).eq('id', filmId);
+      if (error) return showToast(error.message, 'error');
+      await sb.from('admin_activity_logs').insert({
+        admin_id: state.session.user.id,
+        action: `Statut de « ${film.title} » -> ${newStatus}`,
+        entity_type: 'film',
+        entity_id: String(filmId)
+      });
+      showToast(`Statut : ${newStatus}`, 'success');
+      await loadAppData();
+    }
+
+    async function updateReqStatus(reqId, status) {
+      await sb.from('film_requests').update({ status }).eq('id', reqId);
+      showToast(`Demande : ${status}`);
+      await loadAppData();
+    }
+
+    async function updateUserRole(uid, newRole) {
+      const { error } = await sb.from('user_roles').update({ role: newRole }).eq('user_id', uid);
+      if (error) return showToast(error.message, 'error');
+      await sb.from('admin_activity_logs').insert({
+        admin_id: state.session.user.id,
+        action: `Rôle modifié vers ${newRole}`,
+        entity_type: 'user',
+        entity_id: uid
+      });
+      showToast('Rôle mis à jour', 'success');
+      await loadAppData();
+    }
+
+    // ==========================================
+    // RENDU INTERFACE
+    // ==========================================
+    function getPublishedFilms() {
+      return state.films.filter(f => f.status === 'Publié' && f.film_files && f.film_files.length > 0);
+    }
+
+    function getFilteredFilms() {
+      const q = state.search.toLowerCase().trim();
+      return getPublishedFilms().filter(f => {
+        const matchQ = !q || f.title.toLowerCase().includes(q);
+        const fGenres = (f.film_genres || []).map(fg => fg.genres?.name);
+        const matchG = state.filters.genre === 'Tous' || fGenres.includes(state.filters.genre);
+        const matchY = state.filters.year === 'Toutes' || String(f.release_year) === state.filters.year;
+        const matchQl = state.filters.quality === 'Toutes' || (f.film_files || []).some(fl => fl.quality === state.filters.quality);
+        return matchQ && matchG && matchY && matchQl;
+      });
+    }
+
+    function renderFilmCard(f) {
+      const isFav = state.favorites.includes(f.id);
+      const firstFile = f.film_files?.[0];
+      const quals = [...new Set((f.film_files || []).map(x => x.quality))].join(' • ');
+      const gNames = (f.film_genres || []).map(g => g.genres?.name).filter(Boolean).join(' • ') || 'Animation';
+      return `
+        <div onclick="navigate('film', ${f.id})" class="group cursor-pointer bg-[#181818] border border-neutral-800 hover:border-[#E50914] rounded-2xl overflow-hidden transition flex flex-col">
+          <div class="relative aspect-[3/4] bg-gradient-to-br from-red-900/60 via-neutral-900 to-black flex flex-col justify-between p-3">
+            ${f.poster_url ? `<img src="${escapeHtml(f.poster_url)}" alt="${escapeHtml(f.title)}" class="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition duration-300" />` : `<div class="absolute inset-0 flex items-center justify-center text-5xl">🎬</div>`}
+            <div class="relative z-10 flex justify-between items-start">
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-black/75 border border-white/10">${escapeHtml(quals || 'MP4')}</span>
+              <button onclick="toggleFavorite(${f.id}, event)" class="w-8 h-8 rounded-full bg-black/70 flex items-center justify-center text-sm">${isFav ? '❤️' : '🤍'}</button>
+            </div>
+            <div class="relative z-10 flex justify-between items-center text-[11px] font-medium">
+              <span class="bg-black/70 px-2 py-0.5 rounded">${f.release_year || ''}</span>
+              ${firstFile ? `<span class="bg-black/70 px-2 py-0.5 rounded">${escapeHtml(firstFile.size_label)}</span>` : ''}
+            </div>
+          </div>
+          <div class="p-3">
+            <h3 class="font-semibold text-sm line-clamp-1 group-hover:text-[#E50914] transition">${escapeHtml(f.title)}</h3>
+            <p class="text-[11px] text-neutral-400 mt-1 line-clamp-1">${escapeHtml(gNames)}</p>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderCatalogGridOnly() {
+      const el = document.getElementById('catalog-results');
+      if (!el) return;
+      const list = getFilteredFilms();
+      el.innerHTML = list.length > 0 ? `
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">${list.map(renderFilmCard).join('')}</div>
+      ` : `
+        <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-8 text-center space-y-3">
+          <p class="text-neutral-300">Aucun film trouvé.</p>
+          <button onclick="openRequestModal(state.search)" class="bg-[#E50914] hover:bg-red-600 text-sm font-semibold px-4 py-2.5 rounded-xl">+ Demander l’ajout de ce film</button>
+        </div>
+      `;
+    }
+
+    function renderDownloadsListHtml() {
+      if (state.downloads.length === 0) {
+        return `<div class="bg-[#181818] border border-neutral-800 rounded-2xl p-8 text-center text-sm text-neutral-400">Aucun téléchargement lancé dans cette session.</div>`;
+      }
+      return state.downloads.map(dl => {
+        const pct = Math.min(100, Math.round((dl.downloadedMb / (dl.totalMb || 1)) * 100));
+        const barCls = dl.status === 'error' ? 'bg-amber-500' : dl.status === 'completed' ? 'bg-emerald-500' : 'bg-[#E50914]';
+        return `
+          <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-4 space-y-3">
+            <div class="flex justify-between items-center">
+              <div>
+                <h3 class="font-semibold text-sm">${escapeHtml(dl.filmTitle)} (${escapeHtml(dl.quality)})</h3>
+                <p class="text-xs text-neutral-400">${formatSize(dl.downloadedMb)} / ${formatSize(dl.totalMb)}</p>
+              </div>
+              <span class="font-bold text-sm text-[#E50914]">${dl.status === 'completed' ? '✓ Terminé' : `${pct}%`}</span>
+            </div>
+            <div class="w-full h-2 bg-neutral-900 rounded-full overflow-hidden">
+              <div class="h-full ${barCls} transition-all" style="width:${pct}%"></div>
+            </div>
+            <div class="flex justify-between items-center text-xs">
+              <span class="text-neutral-400">${dl.status === 'downloading' ? `⬇ ${dl.speedMbps} Mo/s` : dl.status === 'error' ? '⚠️ Erreur / CORS' : dl.status === 'cancelled' ? 'Annulé' : 'Enregistré'}</span>
+              <div class="flex gap-2">
+                ${dl.status === 'downloading' ? `<button onclick="cancelDownload('${dl.id}')" class="bg-neutral-800 px-3 py-1 rounded-lg">Annuler</button>` : ''}
+                ${(dl.status === 'error' || dl.status === 'cancelled') ? `
+                  <button onclick="startDownload(${dl.filmId}, ${dl.fileId})" class="bg-[#E50914] px-3 py-1 rounded-lg font-semibold">Relancer</button>
+                  <a href="${escapeHtml(dl.signedUrl)}" target="_blank" rel="noreferrer" class="bg-neutral-800 px-3 py-1 rounded-lg">Via navigateur</a>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderFloatingBar() {
+      const box = document.getElementById('floating-dl');
+      const dl = state.downloads.find(d => d.status === 'downloading');
+      if (!state.session || state.route === 'downloads' || !dl) {
+        box.innerHTML = '';
+        return;
+      }
+      const pct = Math.min(100, Math.round((dl.downloadedMb / (dl.totalMb || 1)) * 100));
+      box.innerHTML = `
+        <div onclick="navigate('downloads')" class="cursor-pointer fixed top-[108px] md:top-auto md:bottom-5 right-4 left-4 md:left-auto md:w-80 z-30 bg-[#181818] border border-neutral-700 hover:border-[#E50914] rounded-2xl p-3 shadow-2xl">
+          <div class="flex justify-between text-xs mb-1">
+            <span class="font-semibold truncate pr-2">⬇ ${escapeHtml(dl.filmTitle)}</span>
+            <span class="text-[#E50914] font-bold">${pct}%</span>
+          </div>
+          <div class="w-full h-1.5 bg-neutral-800 rounded-full overflow-hidden">
+            <div class="h-full bg-[#E50914]" style="width:${pct}%"></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const app = document.getElementById('app');
+
+      if (state.loadingAuth) {
+        app.innerHTML = `<div class="min-h-screen flex items-center justify-center text-sm text-neutral-400">Chargement de MyDown...</div>`;
+        return;
+      }
+
+      if (!state.session) {
+        const isLogin = state.authMode === 'login';
+        app.innerHTML = `
+          <div class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-b from-black via-[#0A0A0A] to-[#1A0505]">
+            <div class="w-full max-w-md bg-[#141414] border border-neutral-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
+              <div class="text-center space-y-2">
+                <div class="flex justify-center">${renderLogo(true)}</div>
+                <p class="text-xs text-neutral-400">Découvrez et téléchargez des films d’animation sur tous vos appareils.</p>
+              </div>
+
+              <div class="grid grid-cols-2 bg-[#0A0A0A] p-1 rounded-xl border border-neutral-800 text-xs font-semibold">
+                <button type="button" onclick="state.authMode='login'; state.authError=''; render()" class="py-2 rounded-lg transition ${isLogin ? 'bg-[#E50914] text-white' : 'text-neutral-400 hover:text-white'}">Se connecter</button>
+                <button type="button" onclick="state.authMode='signup'; state.authError=''; render()" class="py-2 rounded-lg transition ${!isLogin ? 'bg-[#E50914] text-white' : 'text-neutral-400 hover:text-white'}">Créer un compte</button>
+              </div>
+
+              ${state.authInfo ? `<div class="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-500/40 rounded-xl p-3">${escapeHtml(state.authInfo)}</div>` : ''}
+              ${state.authError ? `<div class="text-xs text-red-300 bg-red-950/50 border border-[#E50914]/60 rounded-xl p-3">${escapeHtml(state.authError)}</div>` : ''}
+
+              <form onsubmit="handleAuthSubmit(event)" class="space-y-3.5">
+                ${!isLogin ? `
+                  <div>
+                    <label class="block text-xs text-neutral-300 mb-1">Nom ou pseudo *</label>
+                    <input required value="${escapeHtml(state.authForm.name)}" oninput="state.authForm.name=this.value" placeholder="Ex: Koffi" class="w-full bg-[#0A0A0A] border border-neutral-700 focus:border-[#E50914] rounded-xl px-3.5 py-2.5 text-sm focus:outline-none" />
+                  </div>
+                ` : ''}
+
+                <div>
+                  <label class="block text-xs text-neutral-300 mb-1">Adresse email *</label>
+                  <input type="email" required value="${escapeHtml(state.authForm.email)}" oninput="state.authForm.email=this.value" placeholder="exemple@gmail.com" class="w-full bg-[#0A0A0A] border border-neutral-700 focus:border-[#E50914] rounded-xl px-3.5 py-2.5 text-sm focus:outline-none" />
+                </div>
+
+                <div>
+                  <label class="block text-xs text-neutral-300 mb-1">Mot de passe *</label>
+                  <input type="password" required minlength="6" value="${escapeHtml(state.authForm.password)}" oninput="state.authForm.password=this.value" placeholder="Minimum 6 caractères" class="w-full bg-[#0A0A0A] border border-neutral-700 focus:border-[#E50914] rounded-xl px-3.5 py-2.5 text-sm focus:outline-none" />
+                </div>
+
+                ${!isLogin ? `
+                  <div>
+                    <label class="block text-xs text-neutral-300 mb-1">Code d'invitation *</label>
+                    <input required value="${escapeHtml(state.authForm.inviteCode)}" oninput="state.authForm.inviteCode=this.value" placeholder="Code fourni par l'équipe" class="w-full bg-[#0A0A0A] border border-neutral-700 focus:border-[#E50914] rounded-xl px-3.5 py-2.5 text-sm uppercase tracking-widest font-mono focus:outline-none" />
+                  </div>
+                ` : ''}
+
+                <button ${state.authSubmitting ? 'disabled' : ''} type="submit" class="w-full bg-[#E50914] hover:bg-red-600 disabled:opacity-60 text-white font-bold py-3 rounded-xl text-sm transition shadow-lg">
+                  ${state.authSubmitting ? 'Chargement...' : (isLogin ? 'Connexion' : "Créer mon compte")}
+                </button>
+              </form>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (!state.profile?.is_invited && state.role === 'user') {
+        app.innerHTML = `
+          <div class="min-h-screen flex items-center justify-center p-4 bg-[#0A0A0A]">
+            <form onsubmit="verifyInvite(event)" class="w-full max-w-md bg-[#141414] border border-neutral-800 rounded-3xl p-7 space-y-5 shadow-2xl">
+              <div class="flex justify-center">${renderLogo(true)}</div>
+              <div class="text-center">
+                <h2 class="text-lg font-bold">Code d’invitation requis</h2>
+                <p class="text-xs text-neutral-400 mt-1">Connecté : ${escapeHtml(state.profile?.email)}</p>
+              </div>
+              <input id="invite-input" required placeholder="Entrez votre code" class="w-full bg-[#0A0A0A] border border-neutral-700 focus:border-[#E50914] rounded-xl px-4 py-3 text-center uppercase tracking-widest font-mono text-sm focus:outline-none" />
+              ${state.inviteError ? `<p class="text-xs text-[#E50914] text-center">${escapeHtml(state.inviteError)}</p>` : ''}
+              <button ${state.verifyingInvite ? 'disabled' : ''} class="w-full bg-[#E50914] hover:bg-red-600 py-3 rounded-xl font-bold text-sm">
+                ${state.verifyingInvite ? 'Vérification...' : 'Valider et accéder'}
+              </button>
+              <button type="button" onclick="logout()" class="w-full text-xs text-neutral-400 hover:text-white">Se déconnecter</button>
+            </form>
+          </div>
+        `;
+        return;
+      }
+
+      const isAdmin = state.role === 'admin_content' || state.role === 'super_admin';
+      const isSuperAdmin = state.role === 'super_admin';
+      const activeDlCount = state.downloads.filter(d => d.status === 'downloading').length;
+      const published = getPublishedFilms();
+      const years = ['Toutes', ...new Set(published.map(f => String(f.release_year)).filter(Boolean))];
+
+      const navLink = (r, lbl, badge = 0) => `
+        <button onclick="navigate('${r}')" class="px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 ${state.route === r ? 'bg-neutral-800 text-white font-semibold' : 'text-neutral-400 hover:text-white'}">
+          ${lbl} ${badge > 0 ? `<span class="bg-[#E50914] text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">${badge}</span>` : ''}
+        </button>
+      `;
+
+      let mainHtml = '';
+      if (state.route === 'home' || state.route === 'catalogue') {
+        mainHtml = `
+          <div class="space-y-6">
+            <div class="space-y-3">
+              <input value="${escapeHtml(state.search)}" oninput="state.search=this.value; renderCatalogGridOnly()" placeholder="Rechercher un film sur MyDown..." class="w-full bg-[#141414] border border-neutral-800 focus:border-[#E50914] rounded-2xl px-4 py-3 text-sm focus:outline-none" />
+              <div class="flex gap-2 overflow-x-auto pb-1">
+                <select onchange="state.filters.genre=this.value; renderCatalogGridOnly()" class="bg-[#181818] border border-neutral-800 rounded-xl px-3 py-2 text-xs">
+                  <option value="Tous" ${state.filters.genre==='Tous'?'selected':''}>Genre : Tous</option>
+                  ${state.genres.map(g => `<option value="${escapeHtml(g.name)}" ${state.filters.genre===g.name?'selected':''}>${escapeHtml(g.name)}</option>`).join('')}
+                </select>
+                <select onchange="state.filters.year=this.value; renderCatalogGridOnly()" class="bg-[#181818] border border-neutral-800 rounded-xl px-3 py-2 text-xs">
+                  ${years.map(y => `<option value="${y}" ${state.filters.year===y?'selected':''}>Année : ${y}</option>`).join('')}
+                </select>
+                <select onchange="state.filters.quality=this.value; renderCatalogGridOnly()" class="bg-[#181818] border border-neutral-800 rounded-xl px-3 py-2 text-xs">
+                  ${['Toutes', '720p', '1080p'].map(q => `<option value="${q}" ${state.filters.quality===q?'selected':''}>Qualité : ${q}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <h2 class="text-lg font-bold flex items-center gap-2"><span class="w-1 h-5 bg-[#E50914] rounded-full"></span>${state.route === 'home' ? 'Nouveautés & Catalogue' : 'Catalogue complet'}</h2>
+            <div id="catalog-results"></div>
+          </div>
+        `;
+      } else if (state.route === 'favorites') {
+        const favs = published.filter(f => state.favorites.includes(f.id));
+        mainHtml = `
+          <div class="space-y-5">
+            <h1 class="text-xl font-bold flex items-center gap-2"><span class="w-1 h-6 bg-[#E50914] rounded-full"></span>Mes favoris</h1>
+            ${favs.length ? `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">${favs.map(renderFilmCard).join('')}</div>` : `<div class="bg-[#181818] border border-neutral-800 rounded-2xl p-8 text-center text-sm text-neutral-400">Aucun favori pour le moment.</div>`}
+          </div>
+        `;
+      } else if (state.route === 'film') {
+        const film = state.films.find(f => f.id === state.activeFilmId);
+        if (!film) {
+          mainHtml = `<p>Film introuvable.</p>`;
+        } else {
+          const chosen = film.film_files?.find(fl => fl.id === state.selectedFileId) || film.film_files?.[0];
+          const gNames = (film.film_genres || []).map(g => g.genres?.name).filter(Boolean).join(' • ');
+          mainHtml = `
+            <div class="max-w-4xl mx-auto space-y-5">
+              <button onclick="navigate('catalogue')" class="text-sm text-neutral-400 hover:text-white">← Retour au catalogue</button>
+              <div class="bg-[#141414] border border-neutral-800 rounded-3xl p-5 sm:p-7 grid grid-cols-1 md:grid-cols-12 gap-6">
+                <div class="md:col-span-4 aspect-[3/4] rounded-2xl overflow-hidden bg-gradient-to-br from-red-900/50 to-black border border-neutral-800">
+                  ${film.poster_url ? `<img src="${escapeHtml(film.poster_url)}" class="w-full h-full object-cover" />` : `<div class="h-full flex items-center justify-center text-5xl">🎬</div>`}
+                </div>
+                <div class="md:col-span-8 space-y-4">
+                  <div class="flex justify-between items-start gap-2">
+                    <h1 class="text-2xl sm:text-3xl font-extrabold">${escapeHtml(film.title)}</h1>
+                    <button onclick="toggleFavorite(${film.id})" class="text-2xl">${state.favorites.includes(film.id) ? '❤️' : '🤍'}</button>
+                  </div>
+                  <p class="text-xs text-neutral-400">${film.release_year || ''} • ${escapeHtml(gNames || 'Animation')}</p>
+                  <p class="text-sm text-neutral-300 leading-relaxed">${escapeHtml(film.description)}</p>
+                  <div class="border-t border-neutral-800 pt-4 space-y-2.5">
+                    <p class="text-xs font-bold uppercase text-neutral-400">Fichiers disponibles</p>
+                    ${(film.film_files || []).map(fl => `
+                      <label onclick="state.selectedFileId=${fl.id}; render()" class="flex items-center justify-between p-3.5 rounded-2xl border cursor-pointer ${chosen?.id === fl.id ? 'bg-[#E50914]/15 border-[#E50914]' : 'bg-[#0A0A0A] border-neutral-800'}">
+                        <div>
+                          <div class="text-sm font-semibold">${escapeHtml(fl.quality)} • ${escapeHtml(fl.format)}</div>
+                          <div class="text-xs text-neutral-400">Langue : ${escapeHtml(fl.language)}</div>
+                        </div>
+                        <span class="font-bold text-sm text-[#E50914]">${escapeHtml(fl.size_label)}</span>
+                      </label>
+                    `).join('')}
+                    ${chosen ? `<button onclick="startDownload(${film.id}, ${chosen.id})" class="w-full py-3.5 rounded-2xl bg-[#E50914] hover:bg-red-600 font-bold text-sm sm:text-base mt-2">⬇ Télécharger (${escapeHtml(chosen.size_label)})</button>` : ''}
+                    <div class="text-right"><button onclick="openReportModal(${film.id})" class="text-xs text-[#E50914] hover:underline">! Signaler un problème</button></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        }
+      } else if (state.route === 'downloads') {
+        mainHtml = `
+          <div class="max-w-4xl mx-auto space-y-5">
+            <h1 class="text-xl font-bold flex items-center gap-2"><span class="w-1 h-6 bg-[#E50914] rounded-full"></span>Mes téléchargements</h1>
+            <div id="downloads-list" class="space-y-3">${renderDownloadsListHtml()}</div>
+          </div>
+        `;
+      } else if (state.route === 'requests') {
+        const list = state.reqTab === 'all' ? state.requests : state.requests.filter(r => r.user_id === state.session.user.id);
+        mainHtml = `
+          <div class="max-w-4xl mx-auto space-y-5">
+            <div class="flex justify-between items-center">
+              <h1 class="text-xl font-bold flex items-center gap-2"><span class="w-1 h-6 bg-[#E50914] rounded-full"></span>Demandes de films</h1>
+              <button onclick="openRequestModal()" class="bg-[#E50914] hover:bg-red-600 text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl">+ Nouvelle demande</button>
+            </div>
+            <div class="flex gap-2 text-sm border-b border-neutral-800 pb-2">
+              <button onclick="state.reqTab='mine'; render()" class="px-3 py-1 rounded-lg ${state.reqTab==='mine'?'bg-neutral-800 font-semibold':'text-neutral-400'}">Mes demandes</button>
+              <button onclick="state.reqTab='all'; render()" class="px-3 py-1 rounded-lg ${state.reqTab==='all'?'bg-neutral-800 font-semibold':'text-neutral-400'}">Toutes (${state.requests.length})</button>
+            </div>
+            <div class="space-y-3">
+              ${list.map(r => `
+                <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-4">
+                  <div class="flex items-center gap-2">
+                    <span class="font-semibold text-sm">${escapeHtml(r.requested_title)}</span>
+                    <span class="text-[11px] px-2 py-0.5 rounded-full bg-neutral-800 border border-neutral-700">${escapeHtml(r.status)}</span>
+                  </div>
+                  <p class="text-xs text-neutral-400 mt-1">Par ${escapeHtml(r.profiles?.nom || 'Membre')} ${r.user_note ? `• ${escapeHtml(r.user_note)}` : ''}</p>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } else if (state.route === 'admin' && isAdmin) {
+        mainHtml = `
+          <div class="space-y-8">
+            <div class="flex justify-between items-center">
+              <h1 class="text-xl font-bold">Administration MyDown</h1>
+              <button onclick="openAdminFilmModal()" class="bg-[#E50914] hover:bg-red-600 text-sm font-semibold px-4 py-2 rounded-xl">+ Ajouter un film</button>
+            </div>
+            <div class="space-y-3">
+              ${state.films.map(f => `
+                <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <span class="font-semibold text-sm">${escapeHtml(f.title)} (${f.release_year || ''})</span>
+                      <span class="text-[11px] px-2 py-0.5 rounded-full bg-neutral-800 border border-neutral-700">${escapeHtml(f.status)}</span>
+                    </div>
+                    <p class="text-xs text-neutral-400 mt-1">${f.film_files?.length || 0} fichier(s)</p>
+                  </div>
+                  <div class="flex flex-wrap gap-2">
+                    <button onclick="openAdminFilmModal(${f.id})" class="text-xs bg-neutral-800 px-3 py-1.5 rounded-lg">Éditer / + Fichier</button>
+                    ${f.status === 'Brouillon' ? `<button onclick="setFilmStatus(${f.id}, 'Soumis')" class="text-xs bg-amber-600 px-3 py-1.5 rounded-lg font-semibold">Soumettre au Super Admin</button>` : ''}
+                    ${isSuperAdmin && f.status !== 'Publié' ? `<button onclick="setFilmStatus(${f.id}, 'Publié')" class="text-xs bg-emerald-600 px-3 py-1.5 rounded-lg font-semibold">Approuver & Publier</button>` : ''}
+                    ${isSuperAdmin && f.status === 'Publié' ? `<button onclick="setFilmStatus(${f.id}, 'Retiré')" class="text-xs bg-[#E50914] px-3 py-1.5 rounded-lg">Retirer</button>` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <section class="space-y-3">
+              <h2 class="text-lg font-bold">Demandes à traiter</h2>
+              ${state.requests.map(r => `
+                <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-3 flex justify-between items-center">
+                  <span class="text-sm font-medium">${escapeHtml(r.requested_title)}</span>
+                  <select onchange="updateReqStatus(${r.id}, this.value)" class="bg-[#0A0A0A] border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs">
+                    ${['En attente', 'En cours de traitement', 'Acceptée', 'Disponible', 'Refusée'].map(s => `<option ${r.status===s?'selected':''}>${s}</option>`).join('')}
+                  </select>
+                </div>
+              `).join('')}
+            </section>
+
+            ${isSuperAdmin ? `
+              <section class="space-y-3">
+                <h2 class="text-lg font-bold">Gestion des rôles (Super Admin)</h2>
+                <div class="bg-[#181818] border border-neutral-800 rounded-2xl divide-y divide-neutral-800">
+                  ${state.adminUsers.map(u => {
+                    const uRole = extractRole(u.user_roles);
+                    return `
+                      <div class="p-3.5 flex justify-between items-center">
+                        <div><div class="text-sm font-semibold">${escapeHtml(u.nom)}</div><div class="text-xs text-neutral-400">${escapeHtml(u.email)}</div></div>
+                        <select ${u.id === state.session.user.id ? 'disabled' : ''} onchange="updateUserRole('${u.id}', this.value)" class="bg-[#0A0A0A] border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs">
+                          <option value="user" ${uRole==='user'?'selected':''}>Utilisateur</option>
+                          <option value="admin_content" ${uRole==='admin_content'?'selected':''}>Admin contenu</option>
+                          <option value="super_admin" ${uRole==='super_admin'?'selected':''}>Super Admin</option>
+                        </select>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </section>
+              <section class="space-y-2">
+                <h2 class="text-lg font-bold">Journal d’activité</h2>
+                <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-4 space-y-2 text-xs text-neutral-300">
+                  ${state.logs.map(l => `<div>• ${escapeHtml(l.profiles?.nom || 'Admin')} : ${escapeHtml(l.action)}</div>`).join('')}
+                </div>
+              </section>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      app.innerHTML = `
+        <header class="sticky top-0 z-40 bg-[#0A0A0A]/95 backdrop-blur-md border-b border-neutral-800">
+          <div class="max-w-6xl mx-auto px-4 h-14 sm:h-16 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-6">
+              <button onclick="navigate('home')">${renderLogo()}</button>
+              <nav class="hidden md:flex items-center gap-1 text-sm">
+                ${navLink('home', 'Accueil')}
+                ${navLink('catalogue', 'Catalogue')}
+                ${navLink('favorites', `Favoris (${state.favorites.length})`)}
+                ${navLink('downloads', 'Téléchargements', activeDlCount)}
+                ${navLink('requests', 'Demandes')}
+                ${isAdmin ? `<button onclick="navigate('admin')" class="px-3 py-1.5 rounded-lg ${state.route==='admin'?'bg-[#E50914]/20 border border-[#E50914]/60 text-white font-semibold':'text-[#E50914]'}">Admin</button>` : ''}
+              </nav>
+            </div>
+            <div class="flex items-center gap-3">
+              <div class="hidden sm:block text-right">
+                <div class="text-xs font-semibold">${escapeHtml(state.profile?.nom)}</div>
+                <div class="text-[11px] text-[#E50914]">${state.role === 'super_admin' ? 'Super Admin' : state.role === 'admin_content' ? 'Admin contenu' : 'Membre'}</div>
+              </div>
+              <button onclick="logout()" class="text-xs bg-[#181818] hover:bg-neutral-800 border border-neutral-700 px-3 py-1.5 rounded-lg">Déconnexion</button>
+            </div>
+          </div>
+
+          <!-- Navigation mobile EN HAUT (aucun chevauchement avec Netlify) -->
+          <nav class="md:hidden border-t border-neutral-800/80 bg-[#111111] px-2 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar text-xs">
+            ${[
+              ['home', '🏠 Accueil', 0],
+              ['catalogue', '🎬 Catalogue', 0],
+              ['favorites', `❤️ Favoris (${state.favorites.length})`, 0],
+              ['downloads', '⬇️ Téléch.', activeDlCount],
+              ['requests', '📩 Demandes', 0]
+            ].map(([r, lbl, badge]) => `
+              <button onclick="navigate('${r}')" class="shrink-0 px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition ${state.route===r ? 'bg-[#E50914] text-white font-semibold' : 'text-neutral-300 hover:bg-neutral-800'}">
+                <span>${lbl}</span>
+                ${badge > 0 ? `<span class="bg-white text-[#E50914] text-[10px] font-bold px-1.5 rounded-full">${badge}</span>` : ''}
+              </button>
+            `).join('')}
+            ${isAdmin ? `
+              <button onclick="navigate('admin')" class="shrink-0 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition ${state.route==='admin' ? 'bg-[#E50914] text-white font-semibold' : 'text-[#E50914] border border-[#E50914]/40'}">
+                ⚙️ Admin
+              </button>
+            ` : ''}
+          </nav>
+        </header>
+
+        <main class="flex-1 max-w-6xl mx-auto w-full px-4 py-6 pb-16">${mainHtml}</main>
+      `;
+
+      if (state.route === 'home' || state.route === 'catalogue') renderCatalogGridOnly();
+      renderFloatingBar();
+    }
+
+    initAuth();
+  </script>
+</body>
+</html>
