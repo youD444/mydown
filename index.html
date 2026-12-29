@@ -62,9 +62,14 @@
       search: '',
       filters: { genre: 'Tous', year: 'Toutes', quality: 'Toutes' },
       reqTab: 'mine',
+      adminTab: null,
     };
 
     const abortControllers = {};
+
+    function epLabel(fl) {
+      return fl.episode ? `S${fl.season || 1} · Épisode ${fl.episode}` : '';
+    }
 
     function formatSize(mb) {
       if (!mb) return '0 Mo';
@@ -172,6 +177,7 @@
       ]);
 
       state.films = fData || [];
+      state.films.forEach(f => f.film_files?.sort((a, b) => (a.season - b.season) || (a.episode - b.episode)));
       state.genres = gData || [];
       state.favorites = (favData || []).map(x => x.film_id);
       state.requests = reqData || [];
@@ -271,6 +277,7 @@
     // ==========================================
     function navigate(route, filmId = null) {
       state.route = route;
+      if (route === 'admin') state.adminTab = null;
       if (filmId !== null) {
         state.activeFilmId = filmId;
         const film = state.films.find(f => f.id === filmId);
@@ -296,14 +303,14 @@
       render();
     }
 
-    async function startDownload(filmId, fileId) {
+    async function startDownload(filmId, fileId, simple = false) {
       const film = state.films.find(f => f.id === filmId);
       const file = film?.film_files?.find(fl => fl.id === fileId);
       if (!film || !file) return;
 
       let signedUrl = file.storage_path;
       if (!file.storage_path.startsWith('http')) {
-        const { data, error } = await sb.storage.from('videos').createSignedUrl(file.storage_path, 300);
+        const { data, error } = await sb.storage.from('videos').createSignedUrl(file.storage_path, 300, simple ? { download: true } : undefined);
         if (error || !data?.signedUrl) {
           showToast("Impossible de générer le lien sécurisé.", 'error');
           return;
@@ -311,11 +318,24 @@
         signedUrl = data.signedUrl;
       }
 
+      if (simple) {
+        const a = document.createElement('a');
+        a.href = signedUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.download = '';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast('Fichier confié à votre navigateur. Suivez-le dans ses téléchargements.', 'success');
+      }
+
       await sb.from('downloads').insert({
         user_id: state.session.user.id,
         film_file_id: file.id,
         status: 'started'
       });
+      if (simple) return;
 
       const dlId = `dl-${file.id}-${Date.now()}`;
       const controller = new AbortController();
@@ -325,7 +345,7 @@
         id: dlId,
         filmId: film.id,
         fileId: file.id,
-        filmTitle: film.title,
+        filmTitle: [film.title, epLabel(file)].filter(Boolean).join(' '),
         quality: file.quality,
         language: file.language,
         signedUrl,
@@ -375,7 +395,7 @@
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = `${film.title.replace(/[^a-z0-9]/gi, '_')}_${file.quality}.mp4`;
+        a.download = `${[film.title, epLabel(file)].join(' ').trim().replace(/[^a-z0-9]/gi, '_')}_${file.quality}.mp4`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -396,6 +416,7 @@
           dl.speedMbps = 0;
           dl.status = err.name === 'AbortError' ? 'cancelled' : 'error';
         }
+        if (err.name === 'AbortError') showToast('Téléchargement annulé.');
         if (err.name !== 'AbortError') {
           showToast('Transfert interrompu. Essayez "Relancer" ou "Via navigateur".', 'error');
         }
@@ -408,11 +429,12 @@
     }
 
     function updateDownloadsLiveUI() {
-      renderFloatingBar();
-      if (state.route === 'downloads') {
-        const activeContainer = document.getElementById('downloads-list');
-        if (activeContainer) activeContainer.innerHTML = renderDownloadsListHtml();
-      }
+      // Seuls les chiffres et la barre changent : les boutons Annuler restent cliquables.
+      state.downloads.filter(d => d.status === 'downloading').forEach(d => {
+        const pct = Math.min(100, Math.round((d.downloadedMb / (d.totalMb || 1)) * 100));
+        document.querySelectorAll(`[data-bar="${d.id}"]`).forEach(el => { el.style.width = pct + '%'; });
+        document.querySelectorAll(`[data-pct="${d.id}"]`).forEach(el => { el.textContent = pct + '%'; });
+      });
     }
 
     // ==========================================
@@ -486,23 +508,58 @@
       showToast('Signalement transmis.', 'success');
     }
 
-    function openAdminFilmModal(filmId = null) {
+    async function createFromRequest(reqId, btn) {
+      const r = state.requests.find(x => x.id === reqId);
+      if (!r) return;
+      btn.disabled = true;
+      btn.textContent = 'Préparation...';
+      const year = r.requested_title.match(/\((\d{4})\)$/)?.[1] || '';
+      const title = r.requested_title.replace(/\s*\(\d{4}\)$/, '');
+      const { data } = await sb.functions.invoke('tmdb', { body: { q: title, year, page: 1, type: r.media_type || 'movie' } });
+      const m = data?.results?.find(x => x.id === r.tmdb_id);
+      if (!m?.overview) showToast('Résumé introuvable : à saisir à la main.', 'error');
+      btn.disabled = false;
+      btn.textContent = 'Créer la fiche';
+      openAdminFilmModal(null, {
+        title: m?.title || m?.name || title,
+        release_year: year,
+        description: m?.overview || '',
+        kind: r.media_type === 'tv' ? 'serie' : 'film',
+        poster_url: r.poster_url
+      });
+    }
+
+    function openAdminFilmModal(filmId = null, prefill = null) {
       const film = filmId ? state.films.find(f => f.id === filmId) : null;
+      const v = film || prefill || {};
       document.getElementById('modal-container').innerHTML = `
         <div class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target===this) closeModal()">
           <form onsubmit="saveAdminFilm(event, ${filmId})" class="bg-[#181818] border border-neutral-800 w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl p-5 space-y-3 max-h-[92vh] overflow-y-auto">
             <div class="flex justify-between items-center"><h3 class="font-bold text-lg">${film ? 'Modifier / Ajouter un fichier' : 'Nouveau film (Brouillon)'}</h3><button type="button" onclick="closeModal()" class="text-neutral-400">✕</button></div>
-            <input id="af-title" required value="${escapeHtml(film?.title || '')}" placeholder="Titre *" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm" />
+            <select id="af-kind" onchange="document.getElementById('af-serie').hidden = this.value !== 'serie'" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm">
+              <option value="film">Film</option>
+              <option value="serie" ${v.kind === 'serie' ? 'selected' : ''}>Série</option>
+            </select>
+            <input id="af-title" required value="${escapeHtml(v.title || '')}" placeholder="Titre *" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm" />
             <div class="grid grid-cols-2 gap-2">
-              <input id="af-year" type="number" value="${film?.release_year || 2025}" placeholder="Année" class="bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm" />
+              <input id="af-year" type="number" value="${v.release_year || 2025}" placeholder="Année" class="bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm" />
               <select id="af-genre" class="bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm">
                 ${state.genres.map(g => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join('')}
               </select>
             </div>
-            <textarea id="af-desc" rows="2" placeholder="Résumé" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm">${escapeHtml(film?.description || '')}</textarea>
+            <textarea id="af-desc" rows="2" placeholder="Résumé" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-sm">${escapeHtml(v.description || '')}</textarea>
+            <input id="af-poster-url" type="hidden" value="${escapeHtml(prefill?.poster_url || '')}" />
+            ${prefill?.poster_url ? `<img src="${escapeHtml(prefill.poster_url)}" alt="Affiche" class="w-20 rounded-lg" />` : ''}
             <div class="text-xs text-neutral-400">Affiche (image) : <input id="af-poster" type="file" accept="image/*" class="mt-1 block" /></div>
             <div class="border-t border-neutral-800 pt-3 space-y-2">
               <p class="text-xs font-bold text-[#E50914]">Fichier vidéo (Upload Supabase OU URL directe)</p>
+              <div id="af-serie" ${v.kind === 'serie' ? '' : 'hidden'} class="space-y-2">
+                <div class="grid grid-cols-2 gap-2 text-xs">
+                  <label>Saison <input id="af-season" type="number" min="1" value="1" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2" /></label>
+                  <label>Premier épisode <input id="af-episode" type="number" min="1" value="${Math.max(0, ...(film?.film_files || []).map(x => x.episode || 0)) + 1}" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2" /></label>
+                </div>
+                <textarea id="af-links" rows="4" placeholder="Plusieurs épisodes : un lien par ligne, dans l’ordre" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-xs"></textarea>
+              </div>
               <input id="af-video" type="file" accept="video/mp4,video/*" class="text-xs block" />
               <input id="af-path" placeholder="OU lien direct https://... / storage_path" class="w-full bg-[#0A0A0A] border border-neutral-700 rounded-xl px-3 py-2 text-xs" />
               <div class="grid grid-cols-3 gap-2">
@@ -538,8 +595,9 @@
         let sizeMb = Number(document.getElementById('af-size').value) || 0;
         const lang = document.getElementById('af-lang').value.trim() || 'VF';
 
+        const kind = document.getElementById('af-kind').value;
         const existing = filmId ? state.films.find(f => f.id === filmId) : null;
-        let posterUrl = existing?.poster_url || null;
+        let posterUrl = existing?.poster_url || document.getElementById('af-poster-url').value || null;
 
         if (posterFile) {
           const ext = posterFile.name.split('.').pop();
@@ -551,11 +609,11 @@
 
         let targetId = filmId;
         if (existing) {
-          const { error } = await sb.from('films').update({ title, release_year: year, description: desc, poster_url: posterUrl }).eq('id', filmId);
+          const { error } = await sb.from('films').update({ kind, title, release_year: year, description: desc, poster_url: posterUrl }).eq('id', filmId);
           if (error) throw error;
         } else {
           const { data: ins, error } = await sb.from('films').insert({
-            title, release_year: year, description: desc, poster_url: posterUrl, status: 'Brouillon', created_by: state.session.user.id
+            kind, title, release_year: year, description: desc, poster_url: posterUrl, status: 'Brouillon', created_by: state.session.user.id
           }).select().single();
           if (error) throw error;
           targetId = ins.id;
@@ -570,15 +628,23 @@
           sizeMb = Math.max(1, Math.round(videoFile.size / (1024 * 1024)));
         }
 
-        if (storagePath) {
-          await sb.from('film_files').insert({
+        const serie = kind === 'serie';
+        const links = serie ? document.getElementById('af-links').value.split('\n').map(x => x.trim()).filter(Boolean) : [];
+        const paths = links.length ? links : [storagePath].filter(Boolean);
+        const season = Number(document.getElementById('af-season').value) || 1;
+        const first = Number(document.getElementById('af-episode').value) || 1;
+        if (paths.length) {
+          const { error: fErr } = await sb.from('film_files').insert(paths.map((path, i) => ({
             film_id: targetId,
-            storage_path: storagePath,
+            storage_path: path,
             file_size_mb: sizeMb,
             size_label: formatSize(sizeMb),
             quality,
-            language: lang
-          });
+            language: lang,
+            season: serie ? season : null,
+            episode: serie ? first + i : null
+          })));
+          if (fErr) throw fErr;
         }
 
         await sb.from('admin_activity_logs').insert({
@@ -666,7 +732,7 @@
       <div class="relative aspect-[3/4] bg-gradient-to-br from-red-900/60 via-neutral-900 to-black flex flex-col justify-between p-3">
         ${f.poster_url ? `<img src="${escapeHtml(f.poster_url)}" alt="${escapeHtml(f.title)}" class="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition duration-300" />` : `<div class="absolute inset-0 flex items-center justify-center text-5xl">🎬</div>`}
         <div class="relative z-10 flex justify-between items-start">
-          <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-black/75 border border-white/10">${escapeHtml(quals || 'MP4')}</span>
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-black/75 border border-white/10">${f.kind === 'serie' ? `Série · ${f.film_files?.length || 0} ép.` : escapeHtml(quals || 'MP4')}</span>
           <button onclick="toggleFavorite(${f.id}, event)" class="w-8 h-8 rounded-full bg-black/70 flex items-center justify-center text-sm">${isFav ? '❤️' : '🤍'}</button>
         </div>
         <div class="relative z-10 flex justify-between items-center text-[11px] font-medium">
@@ -709,10 +775,10 @@
                 <h3 class="font-semibold text-sm">${escapeHtml(dl.filmTitle)} (${escapeHtml(dl.quality)})</h3>
                 <p class="text-xs text-neutral-400">${formatSize(dl.downloadedMb)} / ${formatSize(dl.totalMb)}</p>
               </div>
-              <span class="font-bold text-sm text-[#E50914]">${dl.status === 'completed' ? '✓ Terminé' : `${pct}%`}</span>
+              <span class="font-bold text-sm text-[#E50914]">${dl.status === 'completed' ? '✓ Terminé' : `<span data-pct="${dl.id}">${pct}%</span>`}</span>
             </div>
             <div class="w-full h-2 bg-neutral-900 rounded-full overflow-hidden">
-              <div class="h-full ${barCls} transition-all" style="width:${pct}%"></div>
+              <div data-bar="${dl.id}" class="h-full ${barCls} transition-all" style="width:${pct}%"></div>
             </div>
             <div class="flex justify-between items-center text-xs">
               <span class="text-neutral-400">${dl.status === 'downloading' ? `⬇ ${dl.speedMbps} Mo/s` : dl.status === 'error' ? '⚠️ Erreur / CORS' : dl.status === 'cancelled' ? 'Annulé' : 'Enregistré'}</span>
@@ -741,16 +807,17 @@
         <div onclick="navigate('downloads')" class="cursor-pointer fixed top-[108px] md:top-auto md:bottom-5 right-4 left-4 md:left-auto md:w-80 z-30 bg-[#181818] border border-neutral-700 hover:border-[#E50914] rounded-2xl p-3 shadow-2xl">
           <div class="flex justify-between text-xs mb-1">
             <span class="font-semibold truncate pr-2">⬇ ${escapeHtml(dl.filmTitle)}</span>
-            <span class="text-[#E50914] font-bold">${pct}%</span>
+            <span class="text-[#E50914] font-bold" data-pct="${dl.id}">${pct}%</span>
+            <button onclick="event.stopPropagation(); cancelDownload('${dl.id}')" class="ml-3 px-2 py-1 rounded-lg bg-neutral-800">Annuler</button>
           </div>
           <div class="w-full h-1.5 bg-neutral-800 rounded-full overflow-hidden">
-            <div class="h-full bg-[#E50914]" style="width:${pct}%"></div>
+            <div data-bar="${dl.id}" class="h-full bg-[#E50914]" style="width:${pct}%"></div>
           </div>
         </div>
       `;
     }
 
-    const lib = { q: '', cat: 'all', year: '', sort: 'popularity.desc', vf: true, items: [], page: 0, pages: 1, loading: false, error: '', run: 0 };
+    const lib = { type: 'movie', q: '', cat: 'all', year: '', sort: 'popularity.desc', vf: true, items: [], page: 0, pages: 1, loading: false, error: '', run: 0 };
 const LIB_FIELD = 'bg-[#181818] border border-neutral-800 rounded-xl px-3 py-2 text-xs';
 
 async function libLoad(reset = true) {
@@ -758,7 +825,7 @@ async function libLoad(reset = true) {
   const run = ++lib.run;
   lib.loading = true; lib.error = ''; libDraw();
   const { data, error } = await sb.functions.invoke('tmdb', {
-    body: { q: lib.q.trim(), cat: lib.cat, year: lib.year, sort: lib.sort, vf: lib.vf, page: lib.page + 1 }
+    body: { type: lib.type, q: lib.q.trim(), cat: lib.cat, year: lib.year, sort: lib.sort, vf: lib.vf, page: lib.page + 1 }
   });
   if (run !== lib.run) return; // une recherche plus récente est en cours
   lib.loading = false;
@@ -773,19 +840,20 @@ async function libLoad(reset = true) {
 }
 
 function libCard(m) {
-  const year = (m.release_date || '').slice(0, 4);
-  const local = getPublishedFilms().find(f => f.title.toLowerCase() === m.title.toLowerCase() && String(f.release_year) === year);
-  const asked = state.requests.some(r => r.tmdb_id === m.id && r.user_id === state.session.user.id);
+  const name = m.title || m.name;
+  const year = (m.release_date || m.first_air_date || '').slice(0, 4);
+  const local = getPublishedFilms().find(f => f.title.toLowerCase() === name.toLowerCase() && String(f.release_year) === year);
+  const asked = state.requests.some(r => r.tmdb_id === m.id && (r.media_type || 'movie') === lib.type && r.user_id === state.session.user.id);
   const btn = 'w-full py-2 rounded-xl text-xs font-semibold ';
   const action = local ? `<button onclick="navigate('film', ${local.id})" class="${btn}bg-emerald-600">Disponible : voir</button>`
     : asked ? `<button disabled class="${btn}bg-neutral-800 text-neutral-400">Déjà demandé</button>`
-    : `<button onclick="libRequest(${m.id}, this)" class="${btn}bg-[#E50914] hover:bg-red-600">Demander ce film</button>`;
+    : `<button onclick="libRequest(${m.id}, this)" class="${btn}bg-[#E50914] hover:bg-red-600">Demander ${lib.type === 'tv' ? 'cette série' : 'ce film'}</button>`;
   return `
     <div class="bg-[#181818] border border-neutral-800 rounded-2xl overflow-hidden flex flex-col">
-      <div class="aspect-[3/4] bg-neutral-900">${m.poster_path ? `<img loading="lazy" src="https://image.tmdb.org/t/p/w342${m.poster_path}" alt="${escapeHtml(m.title)}" class="w-full h-full object-cover" />` : `<div class="h-full flex items-center justify-center text-5xl">🎬</div>`}</div>
+      <div class="aspect-[3/4] bg-neutral-900">${m.poster_path ? `<img loading="lazy" src="https://image.tmdb.org/t/p/w342${m.poster_path}" alt="${escapeHtml(name)}" class="w-full h-full object-cover" />` : `<div class="h-full flex items-center justify-center text-5xl">🎬</div>`}</div>
       <div class="p-3 flex-1 flex flex-col gap-2">
         <div class="flex-1">
-          <h3 class="font-semibold text-sm line-clamp-2">${escapeHtml(m.title)}</h3>
+          <h3 class="font-semibold text-sm line-clamp-2">${escapeHtml(name)}</h3>
           <p class="text-[11px] text-neutral-400 mt-1">${year}</p>
           <details class="text-[11px] text-neutral-400 mt-1"><summary class="cursor-pointer">Résumé</summary>${escapeHtml(m.overview || 'Pas encore de résumé en français.')}</details>
         </div>
@@ -810,12 +878,13 @@ async function libRequest(id, btn) {
   const m = lib.items.find(x => x.id === id);
   if (!m) return;
   btn.disabled = true;
-  const year = (m.release_date || '').slice(0, 4);
+  const year = (m.release_date || m.first_air_date || '').slice(0, 4);
   const { data, error } = await sb.from('film_requests').insert({
     user_id: state.session.user.id,
-    requested_title: year ? `${m.title} (${year})` : m.title,
+    requested_title: year ? `${m.title || m.name} (${year})` : m.title || m.name,
     user_note: 'VF',
     tmdb_id: m.id,
+    media_type: lib.type,
     poster_url: m.poster_path ? `https://image.tmdb.org/t/p/w342${m.poster_path}` : null
   }).select('*, profiles(nom)').single();
   if (error) { btn.disabled = false; return showToast("La demande n'a pas été envoyée.", 'error'); }
@@ -831,6 +900,9 @@ function libView() {
   return `
     <div class="space-y-4">
       <h1 class="text-xl font-bold">Bibliothèque</h1>
+      <div class="flex gap-2">
+        ${[['movie', 'Films'], ['tv', 'Séries']].map(([k, l]) => `<button onclick="lib.type='${k}'; lib.page=0; lib.items=[]; lib.error=''; lib.loading=false; lib.run++; render()" class="px-4 py-2 rounded-xl text-sm font-semibold ${lib.type === k ? 'bg-[#E50914]' : 'bg-[#181818]'}">${l}</button>`).join('')}
+      </div>
       <form onsubmit="event.preventDefault(); lib.q = this.q.value; libLoad()" class="flex gap-2">
         <input name="q" type="search" value="${escapeHtml(lib.q)}" placeholder="Titre d’un film" class="flex-1 min-w-0 bg-[#141414] border border-neutral-800 rounded-2xl px-4 py-3 text-sm" />
         <button class="bg-[#E50914] rounded-2xl px-4 text-sm font-semibold">Chercher</button>
@@ -1000,17 +1072,24 @@ function render() {
                   <p class="text-xs text-neutral-400">${film.release_year || ''} • ${escapeHtml(gNames || 'Animation')}</p>
                   <p class="text-sm text-neutral-300 leading-relaxed">${escapeHtml(film.description)}</p>
                   <div class="border-t border-neutral-800 pt-4 space-y-2.5">
-                    <p class="text-xs font-bold uppercase text-neutral-400">Fichiers disponibles</p>
+                    <p class="text-xs font-bold uppercase text-neutral-400">${film.kind === 'serie' ? 'Épisodes' : 'Fichiers disponibles'}</p>
                     ${(film.film_files || []).map(fl => `
                       <label onclick="state.selectedFileId=${fl.id}; render()" class="flex items-center justify-between p-3.5 rounded-2xl border cursor-pointer ${chosen?.id === fl.id ? 'bg-[#E50914]/15 border-[#E50914]' : 'bg-[#0A0A0A] border-neutral-800'}">
                         <div>
-                          <div class="text-sm font-semibold">${escapeHtml(fl.quality)} • ${escapeHtml(fl.format)}</div>
+                          <div class="text-sm font-semibold">${epLabel(fl) ? epLabel(fl) + ' • ' : ''}${escapeHtml(fl.quality)}</div>
                           <div class="text-xs text-neutral-400">Langue : ${escapeHtml(fl.language)}</div>
                         </div>
                         <span class="font-bold text-sm text-[#E50914]">${escapeHtml(fl.size_label)}</span>
                       </label>
                     `).join('')}
-                    ${chosen ? `<button onclick="startDownload(${film.id}, ${chosen.id})" class="w-full py-3.5 rounded-2xl bg-[#E50914] hover:bg-red-600 font-bold text-sm sm:text-base mt-2">⬇ Télécharger (${escapeHtml(chosen.size_label)})</button>` : ''}
+                    ${chosen ? `<button onclick="startDownload(${film.id}, ${chosen.id})" class="w-full py-3.5 rounded-2xl bg-[#E50914] hover:bg-red-600 font-bold text-sm sm:text-base mt-2">⬇ Télécharger ${epLabel(chosen)} (${escapeHtml(chosen.size_label)})</button>` : ''}
+                    ${chosen && state.downloads.some(d => d.fileId === chosen.id && d.status === 'downloading') ? `<button onclick="cancelDownload('${state.downloads.find(d => d.fileId === chosen.id && d.status === 'downloading').id}')" class="w-full py-3 rounded-2xl border border-[#E50914] text-sm font-semibold">✕ Annuler le téléchargement</button>` : ''}
+                    ${chosen ? `
+                      <div class="bg-[#0A0A0A] border border-neutral-800 rounded-2xl p-3.5 space-y-2">
+                        <p class="text-xs text-neutral-300">Si vous pensez que vous n’avez pas beaucoup d’espace sur votre téléphone, cliquez sur l’option « Chargement simple ».</p>
+                        <button onclick="startDownload(${film.id}, ${chosen.id}, true)" class="w-full py-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-sm font-semibold">Chargement simple</button>
+                        <p class="text-[11px] text-neutral-500">La progression s’affiche dans les notifications de votre navigateur, pas dans MyDown.</p>
+                      </div>` : ''}
                     <div class="text-right"><button onclick="openReportModal(${film.id})" class="text-xs text-[#E50914] hover:underline">! Signaler un problème</button></div>
                   </div>
                 </div>
@@ -1059,6 +1138,13 @@ function render() {
               <h1 class="text-xl font-bold">Administration MyDown</h1>
               <button onclick="openAdminFilmModal()" class="bg-[#E50914] hover:bg-red-600 text-sm font-semibold px-4 py-2 rounded-xl">+ Ajouter un film</button>
             </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              ${[['films', `Gérer les films (${state.films.length})`], ['requests', `Gérer les demandes (${state.requests.length})`], ...(isSuperAdmin ? [['users', 'Gérer les utilisateurs']] : [])].map(([k, l]) => `
+                <button onclick="state.adminTab='${k}'; render()" class="py-3 rounded-xl text-sm font-semibold border ${state.adminTab === k ? 'bg-[#E50914] border-[#E50914]' : 'bg-[#181818] border-neutral-800'}">${l}</button>
+              `).join('')}
+            </div>
+
+            ${state.adminTab === 'films' ? `
             <div class="space-y-3">
               ${state.films.map(f => `
                 <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1078,21 +1164,25 @@ function render() {
                 </div>
               `).join('')}
             </div>
+            ` : ''}
 
+            ${state.adminTab === 'requests' ? `
             <section class="space-y-3">
               <h2 class="text-lg font-bold">Demandes à traiter</h2>
               ${state.requests.map(r => `
-                <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-3 flex justify-between items-center">
+                <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-3 flex flex-wrap justify-between items-center gap-2">
                   <span class="text-sm font-medium">${escapeHtml(r.requested_title)}</span>
+                  ${r.tmdb_id ? `<button onclick="createFromRequest(${r.id}, this)" class="ml-auto mr-2 text-xs bg-emerald-600 px-3 py-1.5 rounded-lg font-semibold">Créer la fiche</button>` : ''}
                   <select onchange="updateReqStatus(${r.id}, this.value)" class="bg-[#0A0A0A] border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs">
                     ${['En attente', 'En cours de traitement', 'Acceptée', 'Disponible', 'Refusée'].map(s => `<option ${r.status===s?'selected':''}>${s}</option>`).join('')}
                   </select>
                 </div>
               `).join('')}
             </section>
+            ` : ''}
 
-            ${isSuperAdmin ? `
-              <section class="space-y-3">
+            ${state.adminTab === 'users' && isSuperAdmin ? `
+            <section class="space-y-3">
                 <h2 class="text-lg font-bold">Gestion des rôles (Super Admin)</h2>
                 <div class="bg-[#181818] border border-neutral-800 rounded-2xl divide-y divide-neutral-800">
                   ${state.adminUsers.map(u => {
