@@ -651,27 +651,29 @@
       });
     }
 
+    const FILM_GRID_CLASS = "grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5 sm:gap-3.5";
+
     function renderFilmCard(f) {
       const isFav = state.favorites.includes(f.id);
       const firstFile = f.film_files?.[0];
       const quals = [...new Set((f.film_files || []).map(x => x.quality))].join(' • ');
       const gNames = (f.film_genres || []).map(g => g.genres?.name).filter(Boolean).join(' • ') || 'Animation';
       return `
-        <div onclick="navigate('film', ${f.id})" class="group cursor-pointer bg-[#181818] border border-neutral-800 hover:border-[#E50914] rounded-2xl overflow-hidden transition flex flex-col">
-          <div class="relative aspect-[3/4] bg-gradient-to-br from-red-900/60 via-neutral-900 to-black flex flex-col justify-between p-3">
-            ${f.poster_url ? `<img src="${escapeHtml(f.poster_url)}" alt="${escapeHtml(f.title)}" class="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition duration-300" />` : `<div class="absolute inset-0 flex items-center justify-center text-5xl">🎬</div>`}
-            <div class="relative z-10 flex justify-between items-start">
-              <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-black/75 border border-white/10">${escapeHtml(quals || 'MP4')}</span>
-              <button onclick="toggleFavorite(${f.id}, event)" class="w-8 h-8 rounded-full bg-black/70 flex items-center justify-center text-sm">${isFav ? '❤️' : '🤍'}</button>
+        <div onclick="navigate('film', ${f.id})" class="group cursor-pointer bg-[#181818] border border-neutral-800 hover:border-[#E50914] rounded-xl overflow-hidden transition flex flex-col">
+          <div class="relative aspect-[3/4] bg-gradient-to-br from-red-900/60 via-neutral-900 to-black flex flex-col justify-between p-2">
+            ${f.poster_url ? `<img src="${escapeHtml(f.poster_url)}" alt="${escapeHtml(f.title)}" class="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition duration-300" />` : `<div class="absolute inset-0 flex items-center justify-center text-3xl">🎬</div>`}
+            <div class="relative z-10 flex justify-between items-start gap-1">
+              <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-black/75 border border-white/10 truncate">${escapeHtml(quals || 'MP4')}</span>
+              <button onclick="toggleFavorite(${f.id}, event)" class="w-6 h-6 rounded-full bg-black/70 flex items-center justify-center text-xs shrink-0">${isFav ? '❤️' : '🤍'}</button>
             </div>
-            <div class="relative z-10 flex justify-between items-center text-[11px] font-medium">
-              <span class="bg-black/70 px-2 py-0.5 rounded">${f.release_year || ''}</span>
-              ${firstFile ? `<span class="bg-black/70 px-2 py-0.5 rounded">${escapeHtml(firstFile.size_label)}</span>` : ''}
+            <div class="relative z-10 flex justify-between items-center text-[10px] font-medium gap-1">
+              <span class="bg-black/70 px-1.5 py-0.5 rounded">${f.release_year || ''}</span>
+              ${firstFile ? `<span class="bg-black/70 px-1.5 py-0.5 rounded truncate">${escapeHtml(firstFile.size_label)}</span>` : ''}
             </div>
           </div>
-          <div class="p-3">
-            <h3 class="font-semibold text-sm line-clamp-1 group-hover:text-[#E50914] transition">${escapeHtml(f.title)}</h3>
-            <p class="text-[11px] text-neutral-400 mt-1 line-clamp-1">${escapeHtml(gNames)}</p>
+          <div class="p-2">
+            <h3 class="font-semibold text-xs line-clamp-1 group-hover:text-[#E50914] transition">${escapeHtml(f.title)}</h3>
+            <p class="text-[10px] text-neutral-400 mt-0.5 line-clamp-1">${escapeHtml(gNames)}</p>
           </div>
         </div>
       `;
@@ -682,7 +684,7 @@
       if (!el) return;
       const list = getFilteredFilms();
       el.innerHTML = list.length > 0 ? `
-        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">${list.map(renderFilmCard).join('')}</div>
+        <div class="${FILM_GRID_CLASS}">${list.map(renderFilmCard).join('')}</div>
       ` : `
         <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-8 text-center space-y-3">
           <p class="text-neutral-300">Aucun film trouvé.</p>
@@ -844,14 +846,11 @@
       let mainHtml = '';
       if (state.route === 'home' || state.route === 'catalogue') {
         mainHtml = `
-          <div class="space-y-6">
+          <div class="space-y-5">
             ${state.route === 'home' ? `
-              <div class="bg-gradient-to-r from-[#1A0505] via-[#141414] to-[#141414] border border-neutral-800 rounded-2xl p-4 sm:p-5">
-                <h1 class="text-lg sm:text-2xl font-extrabold text-white">
-                  Bonne arrivée <span class="text-[#E50914]">${escapeHtml(nickname)}</span>
-                </h1>
-                <p class="text-xs sm:text-sm text-neutral-400 mt-1">Découvrez et téléchargez vos films d’animation préférés.</p>
-              </div>
+              <h1 class="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+                Bonne arrivée ${escapeHtml(nickname)}
+              </h1>
             ` : ''}
             <div class="space-y-3">
               <input value="${escapeHtml(state.search)}" oninput="state.search=this.value; renderCatalogGridOnly()" placeholder="Rechercher un film sur MyDown..." class="w-full bg-[#141414] border border-neutral-800 focus:border-[#E50914] rounded-2xl px-4 py-3 text-sm focus:outline-none" />
@@ -877,7 +876,7 @@
         mainHtml = `
           <div class="space-y-5">
             <h1 class="text-xl font-bold flex items-center gap-2"><span class="w-1 h-6 bg-[#E50914] rounded-full"></span>Mes favoris</h1>
-            ${favs.length ? `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">${favs.map(renderFilmCard).join('')}</div>` : `<div class="bg-[#181818] border border-neutral-800 rounded-2xl p-8 text-center text-sm text-neutral-400">Aucun favori pour le moment.</div>`}
+            ${favs.length ? `<div class="${FILM_GRID_CLASS}">${favs.map(renderFilmCard).join('')}</div>` : `<div class="bg-[#181818] border border-neutral-800 rounded-2xl p-8 text-center text-sm text-neutral-400">Aucun favori pour le moment.</div>`}
           </div>
         `;
       } else if (state.route === 'film') {
