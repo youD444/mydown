@@ -47,7 +47,7 @@
       inviteError: '',
       verifyingInvite: false,
 
-      route: 'home',
+      route: 'catalogue',
       activeFilmId: null,
       selectedFileId: null,
 
@@ -165,7 +165,10 @@
         sb.from('films').select('*, film_files(*), film_genres(genre_id, genres(id, name))').order('created_at', { ascending: false }),
         sb.from('genres').select('*').order('name'),
         sb.from('favorites').select('film_id').eq('user_id', uid),
-        sb.from('film_requests').select('*, profiles(nom)').order('created_at', { ascending: false })
+        (state.role === 'user'
+          ? sb.from('film_requests').select('*, profiles(nom)').eq('user_id', uid)
+          : sb.from('film_requests').select('*, profiles(nom)')
+        ).order('created_at', { ascending: false })
       ]);
 
       state.films = fData || [];
@@ -258,7 +261,7 @@
 
     async function logout() {
       await sb.auth.signOut();
-      state.route = 'home';
+      state.route = 'catalogue';
       state.authError = '';
       state.authInfo = '';
     }
@@ -940,14 +943,14 @@ function render() {
       `;
 
       let mainHtml = '';
-      if (state.route === 'home' || state.route === 'catalogue') {
+      if (state.route === 'catalogue') {
         mainHtml = `
           <div class="space-y-5">
-            ${state.route === 'home' ? `
+            
               <h1 class="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
                 Bonne arrivée ${escapeHtml(nickname)}
               </h1>
-            ` : ''}
+            
             <div class="space-y-3">
               <input value="${escapeHtml(state.search)}" oninput="state.search=this.value; renderCatalogGridOnly()" placeholder="Rechercher un film sur MyDown..." class="w-full bg-[#141414] border border-neutral-800 focus:border-[#E50914] rounded-2xl px-4 py-3 text-sm focus:outline-none" />
               <div class="flex gap-2 overflow-x-auto pb-1">
@@ -963,7 +966,7 @@ function render() {
                 </select>
               </div>
             </div>
-            <h2 class="text-lg font-bold flex items-center gap-2"><span class="w-1 h-5 bg-[#E50914] rounded-full"></span>${state.route === 'home' ? 'Nouveautés & Catalogue' : 'Catalogue complet'}</h2>
+            <h2 class="text-lg font-bold flex items-center gap-2"><span class="w-1 h-5 bg-[#E50914] rounded-full"></span>Nouveautés & Catalogue</h2>
             <div id="catalog-results"></div>
           </div>
         `;
@@ -1025,17 +1028,17 @@ function render() {
       } else if (state.route === 'library') {
         mainHtml = libView();
       } else if (state.route === 'requests') {
-        const list = state.reqTab === 'all' ? state.requests : state.requests.filter(r => r.user_id === state.session.user.id);
+        const list = isAdmin && state.reqTab === 'all' ? state.requests : state.requests.filter(r => r.user_id === state.session.user.id);
         mainHtml = `
           <div class="max-w-4xl mx-auto space-y-5">
             <div class="flex justify-between items-center">
               <h1 class="text-xl font-bold flex items-center gap-2"><span class="w-1 h-6 bg-[#E50914] rounded-full"></span>Demandes de films</h1>
               <button onclick="openRequestModal()" class="bg-[#E50914] hover:bg-red-600 text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl">+ Nouvelle demande</button>
             </div>
-            <div class="flex gap-2 text-sm border-b border-neutral-800 pb-2">
+            ${isAdmin ? `<div class="flex gap-2 text-sm border-b border-neutral-800 pb-2">
               <button onclick="state.reqTab='mine'; render()" class="px-3 py-1 rounded-lg ${state.reqTab==='mine'?'bg-neutral-800 font-semibold':'text-neutral-400'}">Mes demandes</button>
               <button onclick="state.reqTab='all'; render()" class="px-3 py-1 rounded-lg ${state.reqTab==='all'?'bg-neutral-800 font-semibold':'text-neutral-400'}">Toutes (${state.requests.length})</button>
-            </div>
+            </div>` : ''}
             <div class="space-y-3">
               ${list.map(r => `
                 <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-4">
@@ -1122,14 +1125,13 @@ function render() {
         <header class="sticky top-0 z-40 bg-[#0A0A0A]/95 backdrop-blur-md border-b border-neutral-800">
           <div class="max-w-6xl mx-auto px-4 h-14 sm:h-16 flex items-center justify-between gap-4">
             <div class="flex items-center gap-6">
-              <button onclick="navigate('home')">${renderLogo()}</button>
+              <button onclick="navigate('catalogue')">${renderLogo()}</button>
               <nav class="hidden md:flex items-center gap-1 text-sm">
-                ${navLink('home', 'Accueil')}
                 ${navLink('catalogue', 'Catalogue')}
-                ${navLink('favorites', `Favoris (${state.favorites.length})`)}
-                ${navLink('downloads', 'Téléchargements', activeDlCount)}
                 ${navLink('library', 'Bibliothèque')}
+                ${navLink('downloads', 'Téléchargements', activeDlCount)}
                 ${navLink('requests', 'Demandes')}
+                ${navLink('favorites', `Favoris (${state.favorites.length})`)}
                 ${isAdmin ? `<button onclick="navigate('admin')" class="px-3 py-1.5 rounded-lg ${state.route==='admin'?'bg-[#E50914]/20 border border-[#E50914]/60 text-white font-semibold':'text-[#E50914]'}">Admin</button>` : ''}
               </nav>
             </div>
@@ -1144,12 +1146,11 @@ function render() {
 
           <nav class="md:hidden border-t border-neutral-800/80 bg-[#111111] px-2 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar text-xs">
             ${[
-              ['home', '🏠 Accueil', 0],
               ['catalogue', '🎬 Catalogue', 0],
-              ['favorites', `❤️ Favoris (${state.favorites.length})`, 0],
-              ['downloads', '⬇️ Téléch.', activeDlCount],
               ['library', '📚 Bibliothèque', 0],
-              ['requests', '📩 Demandes', 0]
+              ['downloads', '⬇️ Téléch.', activeDlCount],
+              ['requests', '📩 Demandes', 0],
+              ['favorites', `❤️ Favoris (${state.favorites.length})`, 0]
             ].map(([r, lbl, badge]) => `
               <button onclick="navigate('${r}')" class="shrink-0 px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition ${state.route===r ? 'bg-[#E50914] text-white font-semibold' : 'text-neutral-300 hover:bg-neutral-800'}">
                 <span>${lbl}</span>
@@ -1167,7 +1168,7 @@ function render() {
         <main class="flex-1 max-w-6xl mx-auto w-full px-4 py-6 pb-16">${mainHtml}</main>
       `;
 
-      if (state.route === 'home' || state.route === 'catalogue') renderCatalogGridOnly();
+      if (state.route === 'catalogue') renderCatalogGridOnly();
       renderFloatingBar();
       if (state.route === 'library') {
         if (!lib.page && !lib.loading && !lib.error) libLoad(); else libDraw();
