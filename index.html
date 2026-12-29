@@ -651,33 +651,32 @@
       });
     }
 
-    const FILM_GRID_CLASS = "grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5 sm:gap-3.5";
+    const FILM_GRID_CLASS = "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4";
 
     function renderFilmCard(f) {
-      const isFav = state.favorites.includes(f.id);
-      const firstFile = f.film_files?.[0];
-      const quals = [...new Set((f.film_files || []).map(x => x.quality))].join(' • ');
-      const gNames = (f.film_genres || []).map(g => g.genres?.name).filter(Boolean).join(' • ') || 'Animation';
-      return `
-        <div onclick="navigate('film', ${f.id})" class="group cursor-pointer bg-[#181818] border border-neutral-800 hover:border-[#E50914] rounded-xl overflow-hidden transition flex flex-col">
-          <div class="relative aspect-[3/4] bg-gradient-to-br from-red-900/60 via-neutral-900 to-black flex flex-col justify-between p-2">
-            ${f.poster_url ? `<img src="${escapeHtml(f.poster_url)}" alt="${escapeHtml(f.title)}" class="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition duration-300" />` : `<div class="absolute inset-0 flex items-center justify-center text-3xl">🎬</div>`}
-            <div class="relative z-10 flex justify-between items-start gap-1">
-              <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-black/75 border border-white/10 truncate">${escapeHtml(quals || 'MP4')}</span>
-              <button onclick="toggleFavorite(${f.id}, event)" class="w-6 h-6 rounded-full bg-black/70 flex items-center justify-center text-xs shrink-0">${isFav ? '❤️' : '🤍'}</button>
-            </div>
-            <div class="relative z-10 flex justify-between items-center text-[10px] font-medium gap-1">
-              <span class="bg-black/70 px-1.5 py-0.5 rounded">${f.release_year || ''}</span>
-              ${firstFile ? `<span class="bg-black/70 px-1.5 py-0.5 rounded truncate">${escapeHtml(firstFile.size_label)}</span>` : ''}
-            </div>
-          </div>
-          <div class="p-2">
-            <h3 class="font-semibold text-xs line-clamp-1 group-hover:text-[#E50914] transition">${escapeHtml(f.title)}</h3>
-            <p class="text-[10px] text-neutral-400 mt-0.5 line-clamp-1">${escapeHtml(gNames)}</p>
-          </div>
+  const isFav = state.favorites.includes(f.id);
+  const first = f.film_files?.[0];
+  const quals = [...new Set((f.film_files || []).map(x => x.quality))].join(' • ');
+  const genres = (f.film_genres || []).map(g => g.genres?.name).filter(Boolean).join(' • ') || 'Animation';
+  return `
+    <div onclick="navigate('film', ${f.id})" class="group cursor-pointer bg-[#181818] border border-neutral-800 hover:border-[#E50914] rounded-2xl overflow-hidden transition flex flex-col">
+      <div class="relative aspect-[3/4] bg-gradient-to-br from-red-900/60 via-neutral-900 to-black flex flex-col justify-between p-3">
+        ${f.poster_url ? `<img src="${escapeHtml(f.poster_url)}" alt="${escapeHtml(f.title)}" class="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition duration-300" />` : `<div class="absolute inset-0 flex items-center justify-center text-5xl">🎬</div>`}
+        <div class="relative z-10 flex justify-between items-start">
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-black/75 border border-white/10">${escapeHtml(quals || 'MP4')}</span>
+          <button onclick="toggleFavorite(${f.id}, event)" class="w-8 h-8 rounded-full bg-black/70 flex items-center justify-center text-sm">${isFav ? '❤️' : '🤍'}</button>
         </div>
-      `;
-    }
+        <div class="relative z-10 flex justify-between items-center text-[11px] font-medium">
+          <span class="bg-black/70 px-2 py-0.5 rounded">${f.release_year || ''}</span>
+          ${first ? `<span class="bg-black/70 px-2 py-0.5 rounded">${escapeHtml(first.size_label)}</span>` : ''}
+        </div>
+      </div>
+      <div class="p-3">
+        <h3 class="font-semibold text-sm line-clamp-1 group-hover:text-[#E50914] transition">${escapeHtml(f.title)}</h3>
+        <p class="text-[11px] text-neutral-400 mt-1 line-clamp-1">${escapeHtml(genres)}</p>
+      </div>
+    </div>`;
+}
 
     function renderCatalogGridOnly() {
       const el = document.getElementById('catalog-results');
@@ -748,7 +747,104 @@
       `;
     }
 
-    function render() {
+    const lib = { q: '', cat: 'all', year: '', sort: 'popularity.desc', vf: true, items: [], page: 0, pages: 1, loading: false, error: '', run: 0 };
+const LIB_FIELD = 'bg-[#181818] border border-neutral-800 rounded-xl px-3 py-2 text-xs';
+
+async function libLoad(reset = true) {
+  if (reset) Object.assign(lib, { items: [], page: 0, pages: 1 });
+  const run = ++lib.run;
+  lib.loading = true; lib.error = ''; libDraw();
+  const { data, error } = await sb.functions.invoke('tmdb', {
+    body: { q: lib.q.trim(), cat: lib.cat, year: lib.year, sort: lib.sort, vf: lib.vf, page: lib.page + 1 }
+  });
+  if (run !== lib.run) return; // une recherche plus récente est en cours
+  lib.loading = false;
+  if (error || !data?.results) lib.error = 'La bibliothèque ne répond pas. Réessayez.';
+  else {
+    lib.page = data.page;
+    lib.pages = Math.min(data.total_pages, 500);
+    const seen = new Set(lib.items.map(m => m.id));
+    lib.items.push(...data.results.filter(m => !seen.has(m.id)));
+  }
+  libDraw();
+}
+
+function libCard(m) {
+  const year = (m.release_date || '').slice(0, 4);
+  const local = getPublishedFilms().find(f => f.title.toLowerCase() === m.title.toLowerCase() && String(f.release_year) === year);
+  const asked = state.requests.some(r => r.tmdb_id === m.id && r.user_id === state.session.user.id);
+  const btn = 'w-full py-2 rounded-xl text-xs font-semibold ';
+  const action = local ? `<button onclick="navigate('film', ${local.id})" class="${btn}bg-emerald-600">Disponible : voir</button>`
+    : asked ? `<button disabled class="${btn}bg-neutral-800 text-neutral-400">Déjà demandé</button>`
+    : `<button onclick="libRequest(${m.id}, this)" class="${btn}bg-[#E50914] hover:bg-red-600">Demander ce film</button>`;
+  return `
+    <div class="bg-[#181818] border border-neutral-800 rounded-2xl overflow-hidden flex flex-col">
+      <div class="aspect-[3/4] bg-neutral-900">${m.poster_path ? `<img loading="lazy" src="https://image.tmdb.org/t/p/w342${m.poster_path}" alt="${escapeHtml(m.title)}" class="w-full h-full object-cover" />` : `<div class="h-full flex items-center justify-center text-5xl">🎬</div>`}</div>
+      <div class="p-3 flex-1 flex flex-col gap-2">
+        <div class="flex-1">
+          <h3 class="font-semibold text-sm line-clamp-2">${escapeHtml(m.title)}</h3>
+          <p class="text-[11px] text-neutral-400 mt-1">${year}</p>
+          <details class="text-[11px] text-neutral-400 mt-1"><summary class="cursor-pointer">Résumé</summary>${escapeHtml(m.overview || 'Pas encore de résumé en français.')}</details>
+        </div>
+        ${action}
+      </div>
+    </div>`;
+}
+
+function libDraw() {
+  const el = document.getElementById('lib-results');
+  if (!el) return;
+  el.innerHTML = `
+    ${lib.items.length ? `<div class="${FILM_GRID_CLASS}">${lib.items.map(libCard).join('')}</div>` : ''}
+    <div class="text-center py-6 space-y-3 text-sm text-neutral-400">
+      ${lib.loading ? 'Chargement...' : lib.error ? `<p>${lib.error}</p><button onclick="libLoad()" class="${LIB_FIELD}">Réessayer</button>`
+        : `${!lib.items.length ? '<p>Aucun film ici.</p><button onclick="openRequestModal(lib.q)" class="bg-[#E50914] text-white px-4 py-2 rounded-xl">Demander par titre</button>' : ''}
+           ${lib.page < lib.pages ? `<button onclick="libLoad(false)" class="${LIB_FIELD} text-white">Voir plus</button>` : ''}`}
+    </div>`;
+}
+
+async function libRequest(id, btn) {
+  const m = lib.items.find(x => x.id === id);
+  if (!m) return;
+  btn.disabled = true;
+  const year = (m.release_date || '').slice(0, 4);
+  const { data, error } = await sb.from('film_requests').insert({
+    user_id: state.session.user.id,
+    requested_title: year ? `${m.title} (${year})` : m.title,
+    user_note: 'VF',
+    tmdb_id: m.id,
+    poster_url: m.poster_path ? `https://image.tmdb.org/t/p/w342${m.poster_path}` : null
+  }).select('*, profiles(nom)').single();
+  if (error) { btn.disabled = false; return showToast("La demande n'a pas été envoyée.", 'error'); }
+  state.requests.unshift(data);
+  showToast('Demande envoyée.', 'success');
+  libDraw();
+}
+
+function libView() {
+  const opt = (list, cur) => list.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${l}</option>`).join('');
+  const now = new Date().getFullYear();
+  const years = [['', 'Toutes les années'], ...Array.from({ length: now - 1969 }, (_, i) => [now - i, now - i])];
+  return `
+    <div class="space-y-4">
+      <h1 class="text-xl font-bold">Bibliothèque</h1>
+      <form onsubmit="event.preventDefault(); lib.q = this.q.value; libLoad()" class="flex gap-2">
+        <input name="q" type="search" value="${escapeHtml(lib.q)}" placeholder="Titre d’un film" class="flex-1 min-w-0 bg-[#141414] border border-neutral-800 rounded-2xl px-4 py-3 text-sm" />
+        <button class="bg-[#E50914] rounded-2xl px-4 text-sm font-semibold">Chercher</button>
+      </form>
+      <div class="flex flex-wrap gap-2 items-center">
+        <select onchange="lib.cat=this.value; libLoad()" class="${LIB_FIELD}">${opt([['all', 'Toute l’animation'], ['ja', 'Anime japonais'], ['en', 'Animation anglophone'], ['fr', 'Animation française']], lib.cat)}</select>
+        <select onchange="lib.year=this.value; libLoad()" class="${LIB_FIELD}">${opt(years, lib.year)}</select>
+        <select onchange="lib.sort=this.value; libLoad()" class="${LIB_FIELD}">${opt([['popularity.desc', 'Populaires'], ['primary_release_date.desc', 'Récents'], ['vote_average.desc', 'Mieux notés']], lib.sort)}</select>
+        <label class="text-xs flex items-center gap-2"><input type="checkbox" ${lib.vf ? 'checked' : ''} onchange="lib.vf=this.checked; libLoad()" /> Sortis en France</label>
+      </div>
+      <p class="text-[11px] text-neutral-500">La recherche par titre ignore le tri et le filtre « Sortis en France ».</p>
+      <div id="lib-results"></div>
+      <p class="text-[11px] text-neutral-500">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+    </div>`;
+}
+
+function render() {
       const app = document.getElementById('app');
 
       if (state.loadingAuth) {
@@ -926,6 +1022,8 @@
             <div id="downloads-list" class="space-y-3">${renderDownloadsListHtml()}</div>
           </div>
         `;
+      } else if (state.route === 'library') {
+        mainHtml = libView();
       } else if (state.route === 'requests') {
         const list = state.reqTab === 'all' ? state.requests : state.requests.filter(r => r.user_id === state.session.user.id);
         mainHtml = `
@@ -1030,6 +1128,7 @@
                 ${navLink('catalogue', 'Catalogue')}
                 ${navLink('favorites', `Favoris (${state.favorites.length})`)}
                 ${navLink('downloads', 'Téléchargements', activeDlCount)}
+                ${navLink('library', 'Bibliothèque')}
                 ${navLink('requests', 'Demandes')}
                 ${isAdmin ? `<button onclick="navigate('admin')" class="px-3 py-1.5 rounded-lg ${state.route==='admin'?'bg-[#E50914]/20 border border-[#E50914]/60 text-white font-semibold':'text-[#E50914]'}">Admin</button>` : ''}
               </nav>
@@ -1049,6 +1148,7 @@
               ['catalogue', '🎬 Catalogue', 0],
               ['favorites', `❤️ Favoris (${state.favorites.length})`, 0],
               ['downloads', '⬇️ Téléch.', activeDlCount],
+              ['library', '📚 Bibliothèque', 0],
               ['requests', '📩 Demandes', 0]
             ].map(([r, lbl, badge]) => `
               <button onclick="navigate('${r}')" class="shrink-0 px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition ${state.route===r ? 'bg-[#E50914] text-white font-semibold' : 'text-neutral-300 hover:bg-neutral-800'}">
@@ -1069,6 +1169,9 @@
 
       if (state.route === 'home' || state.route === 'catalogue') renderCatalogGridOnly();
       renderFloatingBar();
+      if (state.route === 'library') {
+        if (!lib.page && !lib.loading && !lib.error) libLoad(); else libDraw();
+      }
     }
 
     initAuth();
