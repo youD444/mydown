@@ -678,6 +678,14 @@
       }
       const { error } = await sb.from('films').update({ status: newStatus }).eq('id', filmId);
       if (error) return showToast(error.message, 'error');
+      if (newStatus === 'Publié') {
+        const matchedIds = state.requests
+          .filter(r => r.status !== 'Disponible' && requestMatchesFilm(r, film))
+          .map(r => r.id);
+        if (matchedIds.length) {
+          await sb.from('film_requests').update({ status: 'Disponible' }).in('id', matchedIds);
+        }
+      }
       await sb.from('admin_activity_logs').insert({
         admin_id: state.session.user.id,
         action: `Statut de « ${film.title} » -> ${newStatus}`,
@@ -712,6 +720,31 @@
     // ==========================================
     function getPublishedFilms() {
       return state.films.filter(f => f.status === 'Publié' && f.film_files && f.film_files.length > 0);
+    }
+
+    function requestMatchesFilm(r, film) {
+      if (!r || !film) return false;
+      const raw = String(r.requested_title || '').trim();
+      const yearMatch = raw.match(/\((\d{4})\)$/);
+      const reqYear = yearMatch ? yearMatch[1] : '';
+      const reqTitle = raw.replace(/\s*\(\d{4}\)$/, '').trim().toLowerCase();
+      if (!reqTitle || String(film.title || '').trim().toLowerCase() !== reqTitle) return false;
+      if (reqYear && film.release_year && String(film.release_year) !== reqYear) return false;
+      if (r.tmdb_id && r.media_type && film.kind) {
+        const expectedKind = r.media_type === 'tv' ? 'serie' : 'film';
+        if (film.kind !== expectedKind) return false;
+      }
+      return true;
+    }
+
+    function isRequestFulfilled(r) {
+      if (!r) return false;
+      if (r.status === 'Disponible') return true;
+      return getPublishedFilms().some(f => requestMatchesFilm(r, f));
+    }
+
+    function getVisibleRequests() {
+      return state.requests.filter(r => !isRequestFulfilled(r));
     }
 
     function getFilteredFilms() {
@@ -1113,7 +1146,8 @@ function render() {
       } else if (state.route === 'library') {
         mainHtml = libView();
       } else if (state.route === 'requests') {
-        const list = isAdmin && state.reqTab === 'all' ? state.requests : state.requests.filter(r => r.user_id === state.session.user.id);
+        const visibleRequests = getVisibleRequests();
+        const list = isAdmin && state.reqTab === 'all' ? visibleRequests : visibleRequests.filter(r => r.user_id === state.session.user.id);
         mainHtml = `
           <div class="max-w-4xl mx-auto space-y-5">
             <div class="flex justify-between items-center">
@@ -1122,10 +1156,10 @@ function render() {
             </div>
             ${isAdmin ? `<div class="flex gap-2 text-sm border-b border-neutral-800 pb-2">
               <button onclick="state.reqTab='mine'; render()" class="px-3 py-1 rounded-lg ${state.reqTab==='mine'?'bg-neutral-800 font-semibold':'text-neutral-400'}">Mes demandes</button>
-              <button onclick="state.reqTab='all'; render()" class="px-3 py-1 rounded-lg ${state.reqTab==='all'?'bg-neutral-800 font-semibold':'text-neutral-400'}">Toutes (${state.requests.length})</button>
+              <button onclick="state.reqTab='all'; render()" class="px-3 py-1 rounded-lg ${state.reqTab==='all'?'bg-neutral-800 font-semibold':'text-neutral-400'}">Toutes (${visibleRequests.length})</button>
             </div>` : ''}
             <div class="space-y-3">
-              ${list.map(r => `
+              ${list.length ? list.map(r => `
                 <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-4">
                   <div class="flex items-center gap-2">
                     <span class="font-semibold text-sm">${escapeHtml(r.requested_title)}</span>
@@ -1133,11 +1167,12 @@ function render() {
                   </div>
                   <p class="text-xs text-neutral-400 mt-1">Par ${escapeHtml(r.profiles?.nom || 'Membre')} ${r.user_note ? `• ${escapeHtml(r.user_note)}` : ''}</p>
                 </div>
-              `).join('')}
+              `).join('') : `<div class="bg-[#181818] border border-neutral-800 rounded-2xl p-8 text-center text-sm text-neutral-400">Aucune demande en cours.</div>`}
             </div>
           </div>
         `;
       } else if (state.route === 'admin' && isAdmin) {
+        const visibleRequests = getVisibleRequests();
         mainHtml = `
           <div class="space-y-8">
             <div class="flex justify-between items-center">
@@ -1145,7 +1180,7 @@ function render() {
               <button onclick="openAdminFilmModal()" class="bg-[#E50914] hover:bg-red-600 text-sm font-semibold px-4 py-2 rounded-xl">+ Ajouter un film</button>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              ${[['films', `Gérer les films (${state.films.length})`], ['requests', `Gérer les demandes (${state.requests.length})`], ...(isSuperAdmin ? [['users', 'Gérer les utilisateurs']] : [])].map(([k, l]) => `
+              ${[['films', `Gérer les films (${state.films.length})`], ['requests', `Gérer les demandes (${visibleRequests.length})`], ...(isSuperAdmin ? [['users', 'Gérer les utilisateurs']] : [])].map(([k, l]) => `
                 <button onclick="state.adminTab='${k}'; render()" class="py-3 rounded-xl text-sm font-semibold border ${state.adminTab === k ? 'bg-[#E50914] border-[#E50914]' : 'bg-[#181818] border-neutral-800'}">${l}</button>
               `).join('')}
             </div>
@@ -1175,7 +1210,7 @@ function render() {
             ${state.adminTab === 'requests' ? `
             <section class="space-y-3">
               <h2 class="text-lg font-bold">Demandes à traiter</h2>
-              ${state.requests.map(r => `
+              ${visibleRequests.length ? visibleRequests.map(r => `
                 <div class="bg-[#181818] border border-neutral-800 rounded-2xl p-3 flex flex-wrap justify-between items-center gap-2">
                   <span class="text-sm font-medium">${escapeHtml(r.requested_title)}</span>
                   ${r.tmdb_id ? `<button onclick="createFromRequest(${r.id}, this)" class="ml-auto mr-2 text-xs bg-emerald-600 px-3 py-1.5 rounded-lg font-semibold">Créer la fiche</button>` : ''}
@@ -1183,7 +1218,7 @@ function render() {
                     ${['En attente', 'En cours de traitement', 'Acceptée', 'Disponible', 'Refusée'].map(s => `<option ${r.status===s?'selected':''}>${s}</option>`).join('')}
                   </select>
                 </div>
-              `).join('')}
+              `).join('') : `<div class="bg-[#181818] border border-neutral-800 rounded-2xl p-8 text-center text-sm text-neutral-400">Aucune demande à traiter.</div>`}
             </section>
             ` : ''}
 
